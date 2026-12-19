@@ -1,0 +1,380 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Crosshair,
+  Package,
+  Play,
+  Server,
+  Settings,
+  ShieldCheck,
+  Trophy,
+  Users,
+  Wrench,
+} from 'lucide-react';
+import type {
+  GameSpec,
+  LeaderboardEntry,
+  PodiumEntry,
+  PublicRoomSummary,
+  RoomSnapshot,
+  ServerMessage,
+} from './types/game';
+import { BUNDLED_SPEC } from './services/spec';
+import { loadProfile, saveProfile, xpToTier } from './services/profile';
+import {
+  checkServerHealth,
+  fetchLeaderboard,
+  fetchPublicRooms,
+  fetchRemoteSpec,
+  SquadSocketClient,
+  submitLeaderboardScore,
+} from './services/network';
+import { GunsmithView } from './components/GunsmithView';
+import { SupplyDropsView } from './components/SupplyDropsView';
+import { SquadLobbyView } from './components/SquadLobbyView';
+import { ArArena } from './components/ArArena';
+
+type Tab = 'play' | 'gunsmith' | 'drops' | 'leaderboard' | 'settings';
+
+export const App: React.FC = () => {
+  const [spec, setSpec] = useState<GameSpec>(BUNDLED_SPEC);
+  const [profile, setProfile] = useState(loadProfile);
+  const [tab, setTab] = useState<Tab>('play');
+
+  const [serverOnline, setServerOnline] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [wsState, setWsState] = useState<'connecting' | 'open' | 'closed'>('closed');
+  const [room, setRoom] = useState<RoomSnapshot | null>(null);
+  const [playerId, setPlayerId] = useState<string | null>(null);
+  const [podium, setPodium] = useState<PodiumEntry[] | null>(null);
+  const [lastMsg, setLastMsg] = useState<ServerMessage | null>(null);
+  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [arenaMode, setArenaMode] = useState<'solo' | 'squad' | null>(null);
+
+  const socketRef = useRef<SquadSocketClient | null>(null);
+
+  const updateProfile = useCallback(
+    (next: typeof profile) => {
+      setProfile(next);
+      saveProfile(next);
+      if (room?.status === 'lobby' && wsState === 'open' && socketRef.current) {
+        const attachments = Object.values(next.selectedAttachments).filter((x): x is string =>
+          Boolean(x)
+        );
+        socketRef.current.send({
+          type: 'update_loadout',
+          weapon_id: next.selectedWeaponId,
+          attachments,
+          skin_id: next.selectedSkinId,
+          tag_card_id: next.selectedTagCardId,
+          jersey_rgb: next.jerseyRgb,
+        });
+      }
+    },
+    [room?.status, wsState]
+  );
+
+  if (!socketRef.current) {
+    socketRef.current = new SquadSocketClient(
+      (msg) => {
+        setLastMsg(msg);
+        if (msg.type === 'welcome') {
+          setPlayerId(msg.player_id);
+          setRoom(msg.room);
+          setPodium(null);
+        } else if (msg.type === 'room_state') {
+          setRoom(msg.room);
+        } else if (msg.type === 'match_started') {
+          setRoom(msg.room);
+          setPodium(null);
+          setArenaMode('squad');
+        } else if (msg.type === 'match_ended') {
+          setRoom(msg.room);
+          setPodium(msg.podium);
+          setArenaMode(null);
+        }
+      },
+      (state) => setWsState(state)
+    );
+  }
+
+  const refreshServerState = useCallback(async () => {
+    setServerOnline('checking');
+    const health = await checkServerHealth(profile.serverBaseUrl);
+    if (health?.status === 'ok') {
+      setServerOnline('online');
+      const [remoteSpec, rooms, lb] = await Promise.all([
+        fetchRemoteSpec(profile.serverBaseUrl),
+        fetchPublicRooms(profile.serverBaseUrl),
+        fetchLeaderboard(profile.serverBaseUrl),
+      ]);
+      if (remoteSpec) setSpec(remoteSpec);
+      setPublicRooms(rooms);
+      setLeaderboard(lb);
+    } else {
+      setServerOnline('offline');
+    }
+  }, [profile.serverBaseUrl]);
+
+  useEffect(() => {
+    void refreshServerState();
+  }, [refreshServerState]);
+
+  const connectSocket = useCallback(() => {
+    socketRef.current?.connect(profile.serverBaseUrl);
+    void refreshServerState();
+  }, [profile.serverBaseUrl, refreshServerState]);
+
+  useEffect(() => {
+    if (tab === 'play' && wsState === 'closed' && serverOnline === 'online') {
+      socketRef.current?.connect(profile.serverBaseUrl);
+    }
+  }, [tab, wsState, serverOnline, profile.serverBaseUrl]);
+
+  const tier = useMemo(() => xpToTier(profile.xp), [profile.xp]);
+
+  const handleExitArena = async (summary?: {
+    score: number;
+    kills: number;
+    waveReached: number;
+  }) => {
+    setArenaMode(null);
+    if (summary && summary.score > 0) {
+      const earnedCredits = Math.max(40, Math.round(summary.score / 18));
+      const earnedXp = Math.max(30, Math.round(summary.score / 12));
+      updateProfile({
+        ...profile,
+        xp: profile.xp + earnedXp,
+        credits: profile.credits + earnedCredits,
+      });
+      await submitLeaderboardScore(profile.serverBaseUrl, {
+        playerName: profile.playerName,
+        mode: 'solo',
+        score: summary.score,
+        waveReached: summary.waveReached,
+        kills: summary.kills,
+        weaponId: profile.selectedWeaponId,
+      });
+      const lb = await fetchLeaderboard(profile.serverBaseUrl);
+      setLeaderboard(lb);
+    }
+  };
+
+  if (arenaMode) {
+    return (
+      <ArArena
+        mode={arenaMode}
+        spec={spec}
+        profile={profile}
+        room={room}
+        playerId={playerId}
+        socket={socketRef.current}
+        lastServerMessage={lastMsg}
+        onExit={handleExitArena}
+      />
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <Crosshair size={22} color="#38BDF8" />
+          <div>
+            <strong>OPENLIGHTWARS AR</strong>
+            <small>Your phone is the blaster. Your room is the arena.</small>
+          </div>
+        </div>
+
+        <div className="top-status">
+          <span className="tier-chip">TIER {tier} • {profile.xp} XP</span>
+          <span className="credits-chip">{profile.credits} CR</span>
+          <button className={`status-dot ${serverOnline}`} onClick={refreshServerState}>
+            <Server size={13} />
+            {serverOnline === 'online'
+              ? 'SERVER ONLINE'
+              : serverOnline === 'checking'
+                ? 'WAKING...'
+                : 'OFFLINE (SOLO OK)'}
+          </button>
+        </div>
+      </header>
+
+      <nav className="nav-tabs">
+        <button className={tab === 'play' ? 'active' : ''} onClick={() => setTab('play')}>
+          <Play size={15} /> Play
+        </button>
+        <button className={tab === 'gunsmith' ? 'active' : ''} onClick={() => setTab('gunsmith')}>
+          <Wrench size={15} /> Gunsmith
+        </button>
+        <button className={tab === 'drops' ? 'active' : ''} onClick={() => setTab('drops')}>
+          <Package size={15} /> Supply Drops
+        </button>
+        <button
+          className={tab === 'leaderboard' ? 'active' : ''}
+          onClick={() => {
+            setTab('leaderboard');
+            void refreshServerState();
+          }}
+        >
+          <Trophy size={15} /> Leaderboard
+        </button>
+        <button className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}>
+          <Settings size={15} /> Settings
+        </button>
+      </nav>
+
+      <main className="main-content">
+        {tab === 'play' && (
+          <div className="play-stack">
+            <section className="hero-solo panel">
+              <div>
+                <span className="badge">SINGLE-PLAYER AR</span>
+                <h1>Solo vs. Drone & Boss Waves</h1>
+                <p className="muted">
+                  Battle 5 AI drone archetypes and 11 boss waves (Warden through Overlord) in your room—works 100% offline or online.
+                </p>
+              </div>
+              <button className="btn-primary btn-lg" onClick={() => setArenaMode('solo')}>
+                <Play size={18} /> Launch Solo AR
+              </button>
+            </section>
+
+            <SquadLobbyView
+              profile={profile}
+              wsState={wsState}
+              room={room}
+              playerId={playerId}
+              podium={podium}
+              publicRooms={publicRooms}
+              socket={socketRef.current}
+              onRefreshRooms={refreshServerState}
+              onConnectWs={connectSocket}
+              onClearPodium={() => {
+                setPodium(null);
+                setRoom(null);
+              }}
+            />
+          </div>
+        )}
+
+        {tab === 'gunsmith' && (
+          <GunsmithView spec={spec} profile={profile} onUpdateProfile={updateProfile} />
+        )}
+
+        {tab === 'drops' && (
+          <SupplyDropsView spec={spec} profile={profile} onUpdateProfile={updateProfile} />
+        )}
+
+        {tab === 'leaderboard' && (
+          <div className="panel">
+            <div className="panel-head">
+              <h2><Trophy size={18} /> Global Leaderboard</h2>
+              <button className="chip" onClick={refreshServerState}>Refresh</button>
+            </div>
+            {leaderboard.length === 0 ? (
+              <p className="muted">Connect to the multiplayer server to view live global rankings.</p>
+            ) : (
+              <div className="lb-table">
+                {leaderboard.map((entry, idx) => (
+                  <div key={`${entry.playerName}_${idx}`} className="lb-row">
+                    <div className="lb-left">
+                      <span className="lb-rank">#{idx + 1}</span>
+                      <strong>{entry.playerName}</strong>
+                      <span className="badge">{entry.mode.toUpperCase()}</span>
+                    </div>
+                    <div className="lb-right">
+                      <span>{entry.kills} Kills</span>
+                      {entry.waveReached > 0 && <span>Wave {entry.waveReached}</span>}
+                      <strong className="score-txt">{entry.score} PTS</strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'settings' && (
+          <div className="settings-grid">
+            <div className="panel">
+              <h2><Users size={18} /> Operator Profile & Server</h2>
+              <div className="form-group">
+                <label>Callsign</label>
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={profile.playerName}
+                  onChange={(e) => updateProfile({ ...profile, playerName: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Multiplayer Server URL (Render / Localhost)</label>
+                <input
+                  type="url"
+                  value={profile.serverBaseUrl}
+                  onChange={(e) => updateProfile({ ...profile, serverBaseUrl: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Your Shirt / Jersey Color (for AR PvP Tag Verification)</label>
+                <div className="jersey-presets">
+                  {[
+                    { name: 'Cyan', rgb: { r: 56, g: 189, b: 248 } },
+                    { name: 'Gold', rgb: { r: 250, g: 204, b: 21 } },
+                    { name: 'Crimson', rgb: { r: 239, g: 68, b: 68 } },
+                    { name: 'Emerald', rgb: { r: 52, g: 211, b: 153 } },
+                    { name: 'Black', rgb: { r: 24, g: 24, b: 27 } },
+                    { name: 'White', rgb: { r: 241, g: 245, b: 249 } },
+                  ].map((preset) => (
+                    <button
+                      key={preset.name}
+                      className="chip"
+                      onClick={() => updateProfile({ ...profile, jerseyRgb: preset.rgb })}
+                    >
+                      <span
+                        className="swatch"
+                        style={{
+                          background: `rgb(${preset.rgb.r}, ${preset.rgb.g}, ${preset.rgb.b})`,
+                        }}
+                      />
+                      {preset.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="panel">
+              <h2><ShieldCheck size={18} /> AR Safety & Accessibility</h2>
+              <label className="toggle-line">
+                <input
+                  type="checkbox"
+                  checked={profile.hideFlashes}
+                  onChange={(e) => updateProfile({ ...profile, hideFlashes: e.target.checked })}
+                />
+                <span>Hide Flashbang & Damage Flashes</span>
+              </label>
+              <label className="toggle-line">
+                <input
+                  type="checkbox"
+                  checked={profile.hapticsEnabled}
+                  onChange={(e) =>
+                    updateProfile({ ...profile, hapticsEnabled: e.target.checked })
+                  }
+                />
+                <span>Vibration Haptics on Fire</span>
+              </label>
+              <div className="safety-box">
+                <p><strong>Speed Lock:</strong> {spec.rules.safety.speedLockMetersPerSec} m/s movement lock</p>
+                <p><strong>Low-Light Guard:</strong> Luma threshold {spec.rules.safety.lowLightLumaThreshold}</p>
+                <p><strong>Privacy:</strong> No camera video leaves your device — only RGB color samples & confidence scores are transmitted.</p>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};

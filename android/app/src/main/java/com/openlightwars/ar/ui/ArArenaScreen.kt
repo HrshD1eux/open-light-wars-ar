@@ -1,0 +1,729 @@
+package com.openlightwars.ar.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Whatshot
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.openlightwars.ar.audio.BlasterAudio
+import com.openlightwars.ar.model.GameSpec
+import com.openlightwars.ar.model.RgbColor
+import com.openlightwars.ar.model.SpecEngine
+import com.openlightwars.ar.network.RoomSnapshot
+import com.openlightwars.ar.network.ServerEvent
+import com.openlightwars.ar.network.SquadNetworkClient
+import com.openlightwars.ar.sensors.CameraPoseAnalyzer
+import com.openlightwars.ar.sensors.SensorGuardManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
+
+data class ActiveArDrone(
+    val id: String,
+    val name: String,
+    var hp: Int,
+    val maxHp: Int,
+    val speed: Float,
+    val damage: Int,
+    val fireIntervalMs: Long,
+    var lastFiredAtMs: Long,
+    val score: Int,
+    val color: Color,
+    val isBoss: Boolean,
+    var angleRad: Float,
+    var pitchOffset: Float,
+    val distanceMeters: Float,
+)
+
+@Composable
+fun ArArenaScreen(
+    mode: String, // "solo" | "squad"
+    spec: GameSpec,
+    weaponId: String,
+    attachmentIds: List<String>,
+    skinId: String,
+    gadgetId: String,
+    hideFlashes: Boolean,
+    hapticsEnabled: Boolean,
+    room: RoomSnapshot?,
+    playerId: String?,
+    network: SquadNetworkClient,
+    lastEvent: ServerEvent?,
+    onExit: (score: Int, kills: Int, waveReached: Int) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val audio = remember { BlasterAudio(context) }
+
+    var hasCameraPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasCameraPerm = granted
+    }
+    LaunchedEffect(Unit) {
+        if (!hasCameraPerm) permLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    val weapon = remember(weaponId) { spec.weapons.find { it.id == weaponId } ?: spec.weapons.first() }
+    val skin = remember(skinId) { spec.skins.find { it.id == skinId } ?: spec.skins.firstOrNull() }
+    val stats = remember(weaponId, attachmentIds, room?.evenFooting) {
+        SpecEngine.computeEffectiveStats(spec, weapon.id, attachmentIds, mode == "squad" && room?.evenFooting == true)!!
+    }
+
+    var yawRad by remember { mutableFloatStateOf(0f) }
+    var pitchRad by remember { mutableFloatStateOf(0f) }
+    var speedLocked by remember { mutableStateOf(false) }
+    var lowLight by remember { mutableStateOf(false) }
+    var personConf by remember { mutableFloatStateOf(0f) }
+    var estimatedDistMeters by remember { mutableFloatStateOf(6.0f) }
+    var centerRgb by remember { mutableStateOf(RgbColor(56, 189, 248)) }
+    var laserTracerActive by remember { mutableStateOf(false) }
+
+    var ammo by remember { mutableIntStateOf(stats.magSize) }
+    var reloading by remember { mutableStateOf(false) }
+    var ads by remember { mutableStateOf(false) }
+    var hitMarker by remember { mutableStateOf(false) }
+    var damageFlash by remember { mutableStateOf(false) }
+    var flashBlind by remember { mutableStateOf(false) }
+    var bannerText by remember { mutableStateOf<String?>(null) }
+
+    // Solo state
+    var soloWave by remember { mutableIntStateOf(1) }
+    var soloScore by remember { mutableIntStateOf(0) }
+    var soloKills by remember { mutableIntStateOf(0) }
+    var soloHp by remember { mutableIntStateOf(spec.rules.baseHealth) }
+    var soloGameOver by remember { mutableStateOf(false) }
+    val drones = remember { mutableStateListOf<ActiveArDrone>() }
+
+    // Squad state
+    val meInRoom = room?.players?.find { it.id == playerId }
+    val enemies = remember(room, playerId) {
+        room?.players?.filter { it.id != playerId && (room.mode == "ffa" || it.team != meInRoom?.team) } ?: emptyList()
+    }
+    var selectedTargetId by remember { mutableStateOf<String?>(null) }
+    var tagCardPopup by remember { mutableStateOf<Triple<String, String, Color>?>(null) }
+    var seq by remember { mutableLongStateOf(1L) }
+    var lastShotAt by remember { mutableLongStateOf(0L) }
+    var gadgetCooldownUntil by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(enemies) {
+        if (enemies.isNotEmpty() && enemies.none { it.id == selectedTargetId }) {
+            selectedTargetId = enemies.first().id
+        }
+    }
+
+    LaunchedEffect(meInRoom?.ammo, meInRoom?.reloading) {
+        if (mode == "squad" && meInRoom != null) {
+            ammo = meInRoom.ammo
+            reloading = meInRoom.reloading
+        }
+    }
+
+    // Handle WebSocket events
+    LaunchedEffect(lastEvent) {
+        when (lastEvent) {
+            is ServerEvent.PlayerHit -> {
+                if (lastEvent.attackerId == playerId) {
+                    audio.playHitMarker()
+                    hitMarker = true
+                    delay(140)
+                    hitMarker = false
+                } else if (lastEvent.targetId == playerId) {
+                    damageFlash = true
+                    delay(180)
+                    damageFlash = false
+                }
+            }
+            is ServerEvent.PlayerTagged -> {
+                if (lastEvent.targetId == playerId) {
+                    val card = spec.tagCards.find { it.id == lastEvent.tagCardId } ?: spec.tagCards.first()
+                    tagCardPopup = Triple("TAGGED BY ${lastEvent.attackerName.uppercase()}", card.title, parseHexColor(card.accent))
+                    delay(lastEvent.respawnDelayMs)
+                    tagCardPopup = null
+                } else if (lastEvent.attackerId == playerId) {
+                    bannerText = "TAGGED ${lastEvent.targetName}! (+100)"
+                    delay(1800)
+                    bannerText = null
+                }
+            }
+            is ServerEvent.GadgetTriggered -> {
+                if (lastEvent.effect.startsWith("blind") && lastEvent.affectedIds.contains(playerId) && !hideFlashes) {
+                    flashBlind = true
+                    delay(2800)
+                    flashBlind = false
+                } else if (lastEvent.effect == "instant_cooldown" && lastEvent.attackerId == playerId) {
+                    audio.playCooldownPurge()
+                    reloading = false
+                    ammo = stats.magSize
+                }
+            }
+            is ServerEvent.ErrorMsg -> {
+                bannerText = lastEvent.message
+                delay(1500)
+                bannerText = null
+            }
+            else -> Unit
+        }
+    }
+
+    // IMU sensors
+    DisposableEffect(Unit) {
+        val sensorMgr = SensorGuardManager(context, spec.rules.safety.speedLockMetersPerSec) { y, p, locked ->
+            yawRad = y
+            pitchRad = p
+            speedLocked = locked
+        }
+        sensorMgr.start()
+        onDispose { sensorMgr.stop() }
+    }
+
+    fun spawnWave(wave: Int) {
+        drones.clear()
+        val now = System.currentTimeMillis()
+        val boss = spec.soloBosses.find { it.wave == wave }
+        if (boss != null) {
+            drones.add(
+                ActiveArDrone(
+                    id = "boss_$wave",
+                    name = boss.name,
+                    hp = boss.hp,
+                    maxHp = boss.hp,
+                    speed = 1.2f,
+                    damage = 65,
+                    fireIntervalMs = 1500L,
+                    lastFiredAtMs = now + 900L,
+                    score = 900,
+                    color = parseHexColor(boss.color, Color.Red),
+                    isBoss = true,
+                    angleRad = 0f,
+                    pitchOffset = 0.05f,
+                    distanceMeters = 4.5f,
+                )
+            )
+            return
+        }
+        val count = (2 + wave).coerceAtMost(7)
+        val pool = spec.soloDrones
+        for (i in 0 until count) {
+            val arch = pool[Random.nextInt(pool.size.coerceAtMost(1 + wave / 2))]
+            drones.add(
+                ActiveArDrone(
+                    id = "d_${wave}_$i",
+                    name = arch.name,
+                    hp = arch.hp,
+                    maxHp = arch.hp,
+                    speed = arch.speed,
+                    damage = arch.damage,
+                    fireIntervalMs = arch.fireIntervalMs,
+                    lastFiredAtMs = now + 1000L + i * 300L,
+                    score = arch.score,
+                    color = parseHexColor(arch.color, Color.Cyan),
+                    isBoss = false,
+                    angleRad = ((i.toFloat() / count) - 0.5f) * 1.6f,
+                    pitchOffset = (Random.nextFloat() - 0.5f) * 0.35f,
+                    distanceMeters = 3.5f + Random.nextFloat() * 2.5f,
+                )
+            )
+        }
+    }
+
+    // Solo wave loop
+    LaunchedEffect(mode) {
+        if (mode == "solo") {
+            spawnWave(1)
+            while (true) {
+                delay(60L)
+                if (soloGameOver) continue
+                val now = System.currentTimeMillis()
+                for (i in drones.indices) {
+                    val d = drones[i]
+                    drones[i] = d.copy(
+                        angleRad = d.angleRad + sin(now * 0.001f + i) * 0.015f * d.speed,
+                    )
+                    if (now - d.lastFiredAtMs >= d.fireIntervalMs) {
+                        drones[i] = drones[i].copy(lastFiredAtMs = now)
+                        soloHp = (soloHp - d.damage).coerceAtLeast(0)
+                        scope.launch {
+                            damageFlash = true
+                            delay(160)
+                            damageFlash = false
+                        }
+                        if (soloHp == 0) soloGameOver = true
+                    }
+                }
+            }
+        }
+    }
+
+    fun triggerReload() {
+        if (reloading || ammo >= stats.magSize) return
+        if (mode == "squad") {
+            network.reload()
+            return
+        }
+        reloading = true
+        audio.playReload()
+        scope.launch {
+            delay(stats.reloadMs)
+            ammo = stats.magSize
+            reloading = false
+        }
+    }
+
+    fun handleFire() {
+        if (speedLocked) {
+            bannerText = "SPEED LOCK: Slow below ${spec.rules.safety.speedLockMetersPerSec} m/s"
+            return
+        }
+        if (reloading || soloGameOver) return
+        val now = System.currentTimeMillis()
+        if (now - lastShotAt < stats.minFireIntervalMs) return
+        if (ammo <= 0) {
+            triggerReload()
+            return
+        }
+        lastShotAt = now
+        ammo -= 1
+        audio.playShot(weapon.category, hapticsEnabled)
+        scope.launch {
+            laserTracerActive = true
+            delay(85)
+            laserTracerActive = false
+        }
+        if (ammo == 0 && mode == "solo" && spec.rules.autoReloadOnEmpty) {
+            triggerReload()
+        }
+
+        if (mode == "solo") {
+            val hitIdx = drones.indexOfFirst { d ->
+                abs(d.angleRad - yawRad) < 0.22f && abs(d.pitchOffset - pitchRad) < 0.24f
+            }
+            if (hitIdx != -1) {
+                val target = drones[hitIdx]
+                val nextHp = (target.hp - stats.damage * stats.burst).coerceAtLeast(0)
+                audio.playHitMarker()
+                scope.launch {
+                    hitMarker = true
+                    delay(120)
+                    hitMarker = false
+                }
+                if (nextHp == 0) {
+                    soloScore += target.score
+                    soloKills += 1
+                    drones.removeAt(hitIdx)
+                    if (drones.isEmpty()) {
+                        soloWave += 1
+                        spawnWave(soloWave)
+                    }
+                } else {
+                    drones[hitIdx] = target.copy(hp = nextHp)
+                }
+            }
+        } else {
+            network.fire(
+                seq = seq++,
+                targetId = if (personConf >= spec.rules.safety.personGuardMinConfidence * 0.6f) selectedTargetId else null,
+                poseConfidence = personConf,
+                rgb = if (hasCameraPerm) centerRgb else null,
+                distanceMeters = estimatedDistMeters,
+                pelletsHit = stats.burst,
+            )
+        }
+    }
+
+    val currentHp = if (mode == "solo") soloHp else meInRoom?.health ?: spec.rules.baseHealth
+    val maxHp = if (mode == "solo") spec.rules.baseHealth else meInRoom?.maxHealth ?: spec.rules.baseHealth
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF030610))
+            .pointerInput(Unit) {
+                detectDragGestures { _, dragAmount ->
+                    yawRad -= dragAmount.x * 0.003f
+                    pitchRad = (pitchRad - dragAmount.y * 0.003f).coerceIn(-1f, 1f)
+                }
+            },
+    ) {
+        // Live CameraX feed
+        if (hasCameraPerm) {
+            val executor = remember { Executors.newSingleThreadExecutor() }
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    val previewView = PreviewView(ctx)
+                    val cameraFuture = ProcessCameraProvider.getInstance(ctx)
+                    cameraFuture.addListener({
+                        val provider = cameraFuture.get()
+                        val preview = Preview.Builder().build().also {
+                            it.surfaceProvider = previewView.surfaceProvider
+                        }
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                            .also {
+                                it.setAnalyzer(
+                                    executor,
+                                    CameraPoseAnalyzer(spec.rules.safety.lowLightLumaThreshold) { dark, conf, dist, rgb ->
+                                        lowLight = dark
+                                        personConf = conf
+                                        estimatedDistMeters = dist
+                                        centerRgb = rgb
+                                    }
+                                )
+                            }
+                        try {
+                            provider.unbindAll()
+                            provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                        } catch (_: Exception) {
+                        }
+                    }, ContextCompat.getMainExecutor(ctx))
+                    previewView
+                },
+            )
+        }
+
+        // AR Drones + Crosshair + Weapon HUD Canvas
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val fovScale = if (ads) size.width * 1.15f else size.width * 0.85f
+
+            if (mode == "solo") {
+                for (d in drones) {
+                    val dx = (d.angleRad - yawRad) * fovScale
+                    val dy = (d.pitchOffset - pitchRad) * fovScale
+                    val sx = cx + dx
+                    val sy = cy - dy
+                    val r = ((if (d.isBoss) 82f else 46f) * (4.5f / d.distanceMeters)).coerceIn(22f, 110f)
+
+                    drawCircle(d.color.copy(alpha = 0.28f), r * 1.35f, Offset(sx, sy))
+                    drawCircle(Color(0xFF0F172A), r, Offset(sx, sy))
+                    drawCircle(d.color, r, Offset(sx, sy), style = Stroke(width = 5f))
+                    drawCircle(d.color, r * 0.35f, Offset(sx, sy))
+
+                    // Drone HP bar
+                    val barW = r * 2f
+                    val hpFrac = (d.hp.toFloat() / d.maxHp).coerceIn(0f, 1f)
+                    drawRect(Color(0xFF1E293B), Offset(sx - r, sy - r - 18f), androidx.compose.ui.geometry.Size(barW, 8f))
+                    drawRect(d.color, Offset(sx - r, sy - r - 18f), androidx.compose.ui.geometry.Size(barW * hpFrac, 8f))
+                }
+            }
+
+            if (laserTracerActive) {
+                val beamColor = parseHexColor(weapon.accent)
+                drawLine(
+                    color = beamColor,
+                    start = Offset(size.width * 0.78f, size.height * 0.74f),
+                    end = Offset(cx, cy),
+                    strokeWidth = 7f,
+                )
+            }
+
+            // Center Crosshair
+            val retColor = if (hitMarker) Color(0xFFF43F5E) else if (ads) Color(0xFFFACC15) else Color(0xFF38BDF8)
+            val rad = if (ads) 24f else 34f
+            drawCircle(retColor, rad, Offset(cx, cy), style = Stroke(3f))
+            drawCircle(retColor, 4f, Offset(cx, cy))
+        }
+
+        if (mode == "squad" && enemies.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 104.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                enemies.forEach { enemy ->
+                    val active = selectedTargetId == enemy.id
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xD9050814))
+                            .border(
+                                1.dp,
+                                if (active) Color(0xFFFACC15) else Color(0x4438BDF8),
+                                RoundedCornerShape(999.dp),
+                            )
+                            .clickable { selectedTargetId = enemy.id }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            "${enemy.name} • ${if (enemy.alive) "${enemy.health}HP" else "TAGGED"}",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+        }
+
+        // First-person Blaster Viewmodel at bottom-right
+        GunPreviewCanvas(
+            weapon = weapon,
+            attachments = attachmentIds,
+            skin = skin,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = 115.dp)
+                .size(width = 210.dp, height = 120.dp),
+        )
+
+        // Top HUD
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xCC050814))
+                    .border(1.dp, Color(0x4438BDF8), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    if (mode == "solo") "WAVE $soloWave  •  $soloScore PTS  •  $soloKills KILLS"
+                    else "ROOM ${room?.code ?: ""}  •  ${room?.remainingSec ?: 0}s  •  K/D ${meInRoom?.kills ?: 0}/${meInRoom?.deaths ?: 0}",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Button(
+                onClick = { onExit(soloScore, soloKills, soloWave) },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC0F172A)),
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color.White)
+            }
+        }
+
+        // Safety Guard Alerts
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 64.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (speedLocked) {
+                GuardBadge("SPEED LOCK: Slow down (< ${spec.rules.safety.speedLockMetersPerSec} m/s)", Color(0xFFF43F5E))
+            }
+            if (lowLight) {
+                GuardBadge("LOW LIGHT: Move to brighter area", Color(0xFFF59E0B))
+            }
+            if (mode == "solo" && personConf >= spec.rules.safety.personGuardMinConfidence) {
+                GuardBadge("PERSON GUARD: Aim away from real people in Solo mode", Color(0xFFF59E0B))
+            }
+            bannerText?.let { GuardBadge(it, Color(0xFF38BDF8)) }
+        }
+
+        // Bottom Controls
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(175.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xCC050814))
+                    .border(1.dp, Color(0x4438BDF8), RoundedCornerShape(14.dp))
+                    .padding(10.dp)
+            ) {
+                Text("SHIELD $currentHp/$maxHp", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                LinearProgressIndicator(
+                    progress = { (currentHp.toFloat() / maxHp.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    color = Color(0xFF34D399),
+                    trackColor = Color(0xFF1E293B),
+                )
+                Text(
+                    if (reloading) "${weapon.name}: RELOADING..." else "${weapon.name}: $ammo/${stats.magSize}",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { ads = !ads }, colors = ButtonDefaults.buttonColors(containerColor = if (ads) Color(0xFFFACC15) else Color(0xFF0F172A))) {
+                    Icon(Icons.Default.GpsFixed, contentDescription = "Aim", tint = if (ads) Color.Black else Color.White)
+                }
+                Button(onClick = { triggerReload() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A))) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = Color.White)
+                }
+                Button(
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        if (now >= gadgetCooldownUntil) {
+                            val g = spec.throwables.find { it.id == gadgetId } ?: spec.throwables.first()
+                            gadgetCooldownUntil = now + g.cooldownMs
+                            if (mode == "solo" && g.effect == "instant_cooldown") {
+                                audio.playCooldownPurge()
+                                reloading = false
+                                ammo = stats.magSize
+                            } else if (mode == "squad") {
+                                network.throwGadget(g.id, selectedTargetId?.let { listOf(it) } ?: emptyList())
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A)),
+                ) {
+                    Icon(Icons.Default.Shield, contentDescription = "Tech", tint = Color(0xFF38BDF8))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFF43F5E))
+                        .border(2.dp, Color(0xFFFDA4AF), CircleShape)
+                        .clickable { handleFire() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Whatshot, contentDescription = "Fire", tint = Color.White, modifier = Modifier.size(30.dp))
+                }
+            }
+        }
+
+        // Tag Card Fullscreen Popup / Solo Game Over
+        tagCardPopup?.let { (who, title, accent) ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xF0050814))
+                    .border(2.dp, accent, RoundedCornerShape(18.dp))
+                    .padding(24.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(who, color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(title, color = Color.White, fontWeight = FontWeight.Black, fontSize = 24.sp)
+                    Text("Respawning...", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (soloGameOver) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xF2050814))
+                    .border(2.dp, Color(0xFFF43F5E), RoundedCornerShape(18.dp))
+                    .padding(24.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("WAVE $soloWave COMPLETE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text("Score: $soloScore • Kills: $soloKills", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { onExit(soloScore, soloKills, soloWave) }) {
+                        Text("Claim XP & Save Score")
+                    }
+                }
+            }
+        }
+
+        if (damageFlash && !hideFlashes) {
+            Box(Modifier.fillMaxSize().border(14.dp, Color(0xAAF43F5E)))
+        }
+        if (flashBlind && !hideFlashes) {
+            Box(Modifier.fillMaxSize().background(Color(0xEEFFFFFF)), contentAlignment = Alignment.Center) {
+                Text("FLASHED!", color = Color.Black, fontWeight = FontWeight.Black, fontSize = 30.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuardBadge(text: String, color: Color) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(color.copy(alpha = 0.9f))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.Warning, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+    }
+}
