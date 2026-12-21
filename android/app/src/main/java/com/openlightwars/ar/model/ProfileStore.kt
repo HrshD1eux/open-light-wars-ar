@@ -16,9 +16,20 @@ fun getWeaponCoinCost(weapon: WeaponSpec): Int {
     return weapon.unlockTier * 25
 }
 
+val CALLSIGN_PREFIXES = listOf(
+    "Viper", "Kestrel", "Orion", "Nova", "Specter", "Talon",
+    "Apex", "Pulse", "Falcon", "Lynx", "Cobra", "Rogue",
+)
+
+fun generateUniqueCallsign(): String {
+    val prefix = CALLSIGN_PREFIXES.random()
+    val num = (100..999).random()
+    return "$prefix-$num"
+}
+
 @Serializable
 data class PlayerProfile(
-    val playerName: String = "Striker-01",
+    val playerName: String = generateUniqueCallsign(),
     val serverUrl: String = "https://play.openlightwars.workers.dev",
     val xp: Int = 0,
     val coins: Int = 0,
@@ -42,9 +53,21 @@ object ProfileStore {
 
     fun load(context: Context): PlayerProfile {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_PROFILE, null) ?: return PlayerProfile()
+        val raw = prefs.getString(KEY_PROFILE, null)
+        if (raw == null) {
+            val fresh = PlayerProfile()
+            save(context, fresh)
+            return fresh
+        }
         return try {
-            SpecEngine.json.decodeFromString<PlayerProfile>(raw)
+            val decoded = SpecEngine.json.decodeFromString<PlayerProfile>(raw)
+            if (decoded.playerName.isBlank() || decoded.playerName == "Striker-01") {
+                val migrated = decoded.copy(playerName = generateUniqueCallsign())
+                save(context, migrated)
+                migrated
+            } else {
+                decoded
+            }
         } catch (_: Exception) {
             PlayerProfile()
         }

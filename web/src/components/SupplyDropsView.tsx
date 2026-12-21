@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Award, Coins, PackageOpen, Sparkles, Zap } from 'lucide-react';
+import { Award, Coins, PackageOpen, Zap } from 'lucide-react';
 import type { GameSpec, PlayerProfile, SupplyDropSpec } from '../types/game';
 import { rollSupplyDrop, type DropReward } from '../services/profile';
 import { soundEngine } from '../services/audio';
+import { SupplyChest3D } from './SupplyChest3D';
 
 interface SupplyDropsViewProps {
   spec: GameSpec;
@@ -50,36 +51,38 @@ export const SupplyDropsView: React.FC<SupplyDropsViewProps> = ({
           </div>
         </div>
 
-        {/* Animated Supply Chest Stage */}
-        {openingDrop && (
-          <div className={`chest-stage ${chestStage}`} style={{ borderColor: openingDrop.color }}>
-            <div className="chest-box" style={{ '--chest-glow': openingDrop.color } as React.CSSProperties}>
-              <div className="chest-lid" style={{ borderColor: openingDrop.color }}>
-                <Sparkles size={20} color={openingDrop.color} />
-              </div>
-              <div className="chest-body" style={{ borderColor: openingDrop.color }}>
-                <span>{openingDrop.rarity.toUpperCase()}</span>
-              </div>
-              <div className="chest-rays" style={{ background: `radial-gradient(circle, ${openingDrop.color}55 0%, transparent 70%)` }} />
+        {/* Realistic 3D Supply Chest Stage (interactive preview + hinge/spark open animation) */}
+        <div
+          className={`chest-stage ${chestStage}`}
+          style={{ borderColor: lastReward?.color || openingDrop?.color || '#cbd5e1' }}
+        >
+          <SupplyChest3D
+            rarityColor={lastReward?.color || openingDrop?.color || '#0284c7'}
+            stage={chestStage}
+          />
+
+          {!openingDrop && (
+            <p className="chest-status muted">
+              Select any Supply Chest below to crack its hydraulic latches in 3D.
+            </p>
+          )}
+
+          {chestStage === 'shaking' && openingDrop && (
+            <p className="chest-status">UNLATCHING {openingDrop.name.toUpperCase()}...</p>
+          )}
+
+          {chestStage === 'opened' && lastReward && (
+            <div className="reward-reveal" style={{ borderColor: lastReward.color }}>
+              <span className="badge" style={{ color: lastReward.color, borderColor: lastReward.color }}>
+                {lastReward.rarity.toUpperCase()} UNLOCKED
+              </span>
+              <h3>{lastReward.name}</h3>
+              {lastReward.duplicateBonusXp && (
+                <p className="muted">Duplicate converted into +{lastReward.duplicateBonusXp} Bonus XP!</p>
+              )}
             </div>
-
-            {chestStage === 'shaking' && (
-              <p className="chest-status">UNLOCKING {openingDrop.name.toUpperCase()}...</p>
-            )}
-
-            {chestStage === 'opened' && lastReward && (
-              <div className="reward-reveal" style={{ borderColor: lastReward.color }}>
-                <span className="badge" style={{ color: lastReward.color, borderColor: lastReward.color }}>
-                  {lastReward.rarity.toUpperCase()} UNLOCKED
-                </span>
-                <h3>{lastReward.name}</h3>
-                {lastReward.duplicateBonusXp && (
-                  <p className="muted">Duplicate converted into +{lastReward.duplicateBonusXp} Bonus XP!</p>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+          )}
+        </div>
 
         <div className="crate-grid">
           {spec.supplyDrops.map((drop) => {

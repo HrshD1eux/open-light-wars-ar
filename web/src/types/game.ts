@@ -216,6 +216,16 @@ export interface LeaderboardEntry {
   recordedAtMs: number;
 }
 
+export type HudControlKey = 'fire' | 'reload' | 'aim' | 'tech' | 'vitals';
+
+export interface HudControlPos {
+  xPct: number;
+  yPct: number;
+  scale: number;
+}
+
+export type HudLayout = Record<HudControlKey, HudControlPos>;
+
 export interface PlayerProfile {
   playerName: string;
   xp: number;
@@ -233,6 +243,8 @@ export interface PlayerProfile {
   hideFlashes: boolean;
   hapticsEnabled: boolean;
   serverBaseUrl: string;
+  hudCustomized?: boolean;
+  hudLayout?: HudLayout;
 }
 
 export type ServerMessage =

@@ -468,95 +468,138 @@ button, input {
   gap: 8px;
 }
 
-/* Supply Chest Opening Animation */
+/* Realistic 3D Supply Chest Stage */
 .chest-stage {
   position: relative;
-  padding: 24px 16px;
+  padding: 12px 16px 18px;
   border-radius: 14px;
   border: 2px solid var(--border);
-  background: radial-gradient(circle at center, #ffffff 0%, #e2e8f0 100%);
+  background: radial-gradient(circle at 50% 42%, #ffffff 0%, #dbeafe 55%, #cbd5e1 100%);
   margin-bottom: 14px;
   text-align: center;
   overflow: hidden;
 }
 
-.chest-box {
-  position: relative;
-  width: 130px;
-  height: 96px;
-  margin: 0 auto 12px;
-  perspective: 400px;
-}
-
-.chest-lid {
-  position: relative;
-  z-index: 3;
-  height: 34px;
-  background: linear-gradient(135deg, #334155, #1e293b);
-  border: 2px solid;
-  border-radius: 10px 10px 3px 3px;
-  display: grid;
-  place-items: center;
-  transform-origin: bottom center;
-  transition: transform 0.45s cubic-bezier(0.22, 1.28, 0.36, 1);
-}
-
-.chest-body {
-  position: relative;
-  z-index: 2;
-  height: 58px;
-  margin-top: 2px;
-  background: linear-gradient(180deg, #1e293b, #0f172a);
-  border: 2px solid;
-  border-radius: 4px 4px 10px 10px;
-  display: grid;
-  place-items: center;
-  color: #f8fafc;
-  font-size: 0.72rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-}
-
-.chest-rays {
-  position: absolute;
-  inset: -40px;
-  z-index: 1;
-  opacity: 0;
-  border-radius: 999px;
-}
-
-.chest-stage.shaking .chest-box {
-  animation: chest-shake 0.16s infinite ease-in-out;
-}
-
-.chest-stage.shaking .chest-rays {
-  opacity: 0.8;
-  animation: pulse-rays 0.4s infinite alternate;
-}
-
-.chest-stage.opened .chest-lid {
-  transform: rotateX(-118deg) translateY(-8px);
-}
-
-.chest-stage.opened .chest-rays {
-  opacity: 1;
-  transform: scale(1.35);
-  transition: transform 0.5s ease-out, opacity 0.5s ease-out;
+.chest-3d-canvas {
+  width: 100%;
+  height: 230px;
 }
 
 .chest-status {
   font-weight: 800;
   letter-spacing: 0.08em;
   color: #0369a1;
-  margin: 0;
+  margin: 4px 0 0;
 }
 
-@keyframes chest-shake {
-  0% { transform: translate(0, 0) rotate(0deg); }
-  25% { transform: translate(-4px, -2px) rotate(-3deg); }
-  50% { transform: translate(4px, 1px) rotate(3deg); }
-  75% { transform: translate(-3px, 2px) rotate(-2deg); }
-  100% { transform: translate(0, 0) rotate(0deg); }
+/* Custom AR HUD Layout Editor & Custom Positioning */
+.hud-custom-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  pointer-events: none;
+}
+
+.hud-editor-inline {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.hud-editor-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  gap: 10px;
+}
+
+.hud-editor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.hud-editor-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.hud-editor-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+
+.hud-scale-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.hud-editor-stage {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 290px;
+  border-radius: 14px;
+  border: 2px dashed #38bdf8;
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.26), rgba(15, 23, 42, 0.45));
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.hud-editor-crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: rgba(56, 189, 248, 0.6);
+  font-size: 1.8rem;
+  font-weight: 300;
+  pointer-events: none;
+}
+
+.hud-drag-item {
+  position: absolute;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  border-radius: 14px;
+}
+
+.hud-drag-item.selected {
+  outline: 3px solid #f59e0b;
+  outline-offset: 4px;
+}
+
+.preview-vitals {
+  min-width: 165px;
+  pointer-events: none;
 }
 
 @keyframes pulse-rays {

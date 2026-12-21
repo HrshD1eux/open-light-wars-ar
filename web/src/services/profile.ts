@@ -1,6 +1,51 @@
-import type { GameSpec, PlayerProfile, SupplyDropSpec, WeaponSpec } from '../types/game';
+import type { GameSpec, HudLayout, PlayerProfile, SupplyDropSpec, WeaponSpec } from '../types/game';
 
 const STORAGE_KEY = 'openlightwars_profile_v2';
+
+const CALLSIGN_PREFIXES = [
+  'Viper',
+  'Kestrel',
+  'Orion',
+  'Nova',
+  'Specter',
+  'Talon',
+  'Apex',
+  'Pulse',
+  'Falcon',
+  'Lynx',
+  'Cobra',
+  'Rogue',
+];
+
+export function generateUniqueCallsign(): string {
+  let num = Math.floor(100 + Math.random() * 900);
+  let idx = Math.floor(Math.random() * CALLSIGN_PREFIXES.length);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const arr = new Uint32Array(2);
+    crypto.getRandomValues(arr);
+    idx = arr[0] % CALLSIGN_PREFIXES.length;
+    num = 100 + (arr[1] % 900);
+  }
+  return `${CALLSIGN_PREFIXES[idx]}-${num}`;
+}
+
+export const DEFAULT_HUD_LAYOUT: HudLayout = {
+  vitals: { xPct: 16, yPct: 86, scale: 1 },
+  aim: { xPct: 58, yPct: 88, scale: 1 },
+  tech: { xPct: 68, yPct: 88, scale: 1 },
+  reload: { xPct: 78, yPct: 88, scale: 1 },
+  fire: { xPct: 90, yPct: 85, scale: 1 },
+};
+
+export function cloneDefaultHudLayout(): HudLayout {
+  return {
+    vitals: { ...DEFAULT_HUD_LAYOUT.vitals },
+    aim: { ...DEFAULT_HUD_LAYOUT.aim },
+    tech: { ...DEFAULT_HUD_LAYOUT.tech },
+    reload: { ...DEFAULT_HUD_LAYOUT.reload },
+    fire: { ...DEFAULT_HUD_LAYOUT.fire },
+  };
+}
 
 export const STARTER_WEAPONS = [
   'pistol_spark',
@@ -38,8 +83,11 @@ export function loadProfile(): PlayerProfile {
         !savedUrl ||
         savedUrl === 'http://localhost:8080' ||
         savedUrl.includes(':5173');
-      return {
-        playerName: parsed.playerName || 'Striker-01',
+      const rawName = (parsed.playerName || '').trim();
+      const needsUniqueName = !rawName || rawName === 'Striker-01';
+      const resolvedName = needsUniqueName ? generateUniqueCallsign() : rawName;
+      const hydrated: PlayerProfile = {
+        playerName: resolvedName,
         xp: parsed.xp ?? 0,
         coins: parsed.coins ?? 0,
         selectedWeaponId: parsed.selectedWeaponId || 'rifle_vanguard',
@@ -60,13 +108,19 @@ export function loadProfile(): PlayerProfile {
         hideFlashes: parsed.hideFlashes ?? false,
         hapticsEnabled: parsed.hapticsEnabled ?? true,
         serverBaseUrl: isStaleLocal ? fallbackUrl : savedUrl,
+        hudCustomized: parsed.hudCustomized ?? false,
+        hudLayout: parsed.hudLayout ? { ...cloneDefaultHudLayout(), ...parsed.hudLayout } : cloneDefaultHudLayout(),
       };
+      if (needsUniqueName) {
+        saveProfile(hydrated);
+      }
+      return hydrated;
     }
   } catch {
     // Ignore corrupt local storage
   }
-  return {
-    playerName: 'Striker-01',
+  const fresh: PlayerProfile = {
+    playerName: generateUniqueCallsign(),
     xp: 0,
     coins: 0,
     selectedWeaponId: 'rifle_vanguard',
@@ -82,7 +136,15 @@ export function loadProfile(): PlayerProfile {
     hideFlashes: false,
     hapticsEnabled: true,
     serverBaseUrl: fallbackUrl,
+    hudCustomized: false,
+    hudLayout: cloneDefaultHudLayout(),
   };
+  try {
+    saveProfile(fresh);
+  } catch {
+    // Ignore storage quota errors
+  }
+  return fresh;
 }
 
 export function saveProfile(profile: PlayerProfile): void {

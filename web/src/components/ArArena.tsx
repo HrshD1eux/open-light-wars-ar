@@ -13,11 +13,13 @@ import {
   Maximize2,
   RotateCcw,
   ShieldAlert,
+  SlidersHorizontal,
   Target,
   Zap,
 } from 'lucide-react';
 import type {
   GameSpec,
+  HudControlKey,
   PlayerProfile,
   PlayerSnapshot,
   RgbColor,
@@ -27,10 +29,12 @@ import type {
   SoloDroneSpec,
 } from '../types/game';
 import { computeEffectiveStats } from '../services/spec';
+import { cloneDefaultHudLayout } from '../services/profile';
 import { buildModularWeapon, preloadWeaponModels } from '../three/weaponBuilder';
 import { buildDroneMesh } from '../three/droneBuilder';
 import { soundEngine } from '../services/audio';
 import { SquadSocketClient } from '../services/network';
+import { HudLayoutEditor } from './HudLayoutEditor';
 
 interface ArArenaProps {
   mode: 'solo' | 'squad';
@@ -40,6 +44,7 @@ interface ArArenaProps {
   playerId: string | null;
   socket: SquadSocketClient | null;
   lastServerMessage: ServerMessage | null;
+  onUpdateProfile?: (next: PlayerProfile) => void;
   onExit: (summary?: { score: number; kills: number; waveReached: number }) => void;
 }
 
@@ -91,12 +96,14 @@ export const ArArena: React.FC<ArArenaProps> = ({
   playerId,
   socket,
   lastServerMessage,
+  onUpdateProfile,
   onExit,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  const [hudEditorOpen, setHudEditorOpen] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [lowLight, setLowLight] = useState(false);
@@ -1365,6 +1372,21 @@ export const ArArena: React.FC<ArArenaProps> = ({
   const currentMaxHp = mode === 'solo' ? soloMaxHp : meInRoom?.maxHealth ?? spec.rules.baseHealth;
   const hpPct = Math.round((currentHp / Math.max(1, currentMaxHp)) * 100);
 
+  const hudLayout = profile.hudLayout || cloneDefaultHudLayout();
+  const isCustomHud = Boolean(profile.hudCustomized && profile.hudLayout);
+  const customStyle = (key: HudControlKey): React.CSSProperties | undefined => {
+    if (!isCustomHud) return undefined;
+    const pos = hudLayout[key];
+    return {
+      position: 'absolute',
+      left: `${pos.xPct}%`,
+      top: `${pos.yPct}%`,
+      transform: `translate(-50%, -50%) scale(${pos.scale})`,
+      zIndex: 12,
+      pointerEvents: 'auto',
+    };
+  };
+
   return (
     <div className="ar-root">
       <video
@@ -1429,6 +1451,15 @@ export const ArArena: React.FC<ArArenaProps> = ({
         </div>
 
         <div className="row-actions">
+          {onUpdateProfile && (
+            <button
+              className="hud-exit"
+              onClick={() => setHudEditorOpen(true)}
+              title="Customize HUD button positions"
+            >
+              <SlidersHorizontal size={15} /> HUD
+            </button>
+          )}
           {mode === 'solo' && (
             <button
               className="hud-exit"
@@ -1590,9 +1621,26 @@ export const ArArena: React.FC<ArArenaProps> = ({
         )}
       </div>
 
+      {/* In-Arena Custom HUD Layout Editor */}
+      {hudEditorOpen && onUpdateProfile && (
+        <HudLayoutEditor
+          overlayMode
+          initialLayout={hudLayout}
+          onSave={(nextLayout, customized) => {
+            onUpdateProfile({
+              ...profile,
+              hudLayout: nextLayout,
+              hudCustomized: customized,
+            });
+            setHudEditorOpen(false);
+          }}
+          onClose={() => setHudEditorOpen(false)}
+        />
+      )}
+
       {/* Bottom Controls */}
-      <div className="hud-bottom">
-        <div className="vitals-box">
+      <div className={isCustomHud ? 'hud-custom-layer' : 'hud-bottom'}>
+        <div className="vitals-box" style={customStyle('vitals')}>
           <div className="vitals-row">
             <span>MY HEALTH</span>
             <strong>{currentHp} / {currentMaxHp}</strong>
@@ -1606,9 +1654,10 @@ export const ArArena: React.FC<ArArenaProps> = ({
           </div>
         </div>
 
-        <div className="combat-buttons">
+        <div className={isCustomHud ? 'hud-custom-layer' : 'combat-buttons'}>
           <button
             className={`hud-btn ${adsActive ? 'active' : ''}`}
+            style={customStyle('aim')}
             onClick={() => setAdsActive((v) => !v)}
           >
             <Target size={18} />
@@ -1617,6 +1666,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
           <button
             className="hud-btn"
+            style={customStyle('tech')}
             disabled={cooldownLeftSec > 0}
             onClick={handleUseGadget}
           >
@@ -1626,6 +1676,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
           <button
             className={`hud-btn ${reloading ? 'reloading' : ''}`}
+            style={customStyle('reload')}
             onClick={triggerReload}
             disabled={reloading}
           >
@@ -1635,6 +1686,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
           <button
             className="hud-fire-btn"
+            style={customStyle('fire')}
             onPointerDown={(e) => {
               e.preventDefault();
               e.stopPropagation();

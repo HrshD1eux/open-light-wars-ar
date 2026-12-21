@@ -305,6 +305,27 @@ export class SquadHubDO implements DurableObject {
     }
   }
 
+  private makeUniquePlayerName(room: RoomState | null, rawName: unknown): string {
+    const cleaned = String(rawName || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 20);
+    const base = cleaned || 'Operator';
+    if (!room) return base;
+    const taken = new Set(room.players.map((p) => p.name.trim().toLowerCase()));
+    if (!taken.has(base.toLowerCase())) return base;
+    let idx = 2;
+    while (idx < 100) {
+      const suffix = ` #${idx}`;
+      const candidate = `${base.slice(0, Math.max(1, 24 - suffix.length))}${suffix}`;
+      if (!taken.has(candidate.toLowerCase())) {
+        return candidate;
+      }
+      idx += 1;
+    }
+    return `${base.slice(0, 16)} #${Math.floor(100 + Math.random() * 900)}`;
+  }
+
   private assignTeam(room: RoomState, requested?: 'none' | 'cyan' | 'gold' | null): 'none' | 'cyan' | 'gold' {
     if (room.mode === 'ffa') return 'none';
     if (requested === 'cyan' || requested === 'gold') {
@@ -479,7 +500,7 @@ export class SquadHubDO implements DurableObject {
         players: [
           {
             id: playerId,
-            name: String(cmd.player_name || 'Player'),
+            name: this.makeUniquePlayerName(null, cmd.player_name),
             team: mode === 'teams' ? 'cyan' : 'none',
             health: rawSpec.rules.baseHealth,
             maxHealth: rawSpec.rules.baseHealth,
@@ -534,7 +555,7 @@ export class SquadHubDO implements DurableObject {
       }
       room.players.push({
         id: playerId,
-        name: String(cmd.player_name || 'Player'),
+        name: this.makeUniquePlayerName(room, cmd.player_name),
         team: this.assignTeam(room, cmd.team as 'none' | 'cyan' | 'gold' | undefined),
         health: rawSpec.rules.baseHealth,
         maxHealth: rawSpec.rules.baseHealth,

@@ -6,6 +6,7 @@ import {
   Server,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Trophy,
   Users,
   Wrench,
@@ -33,6 +34,8 @@ import { GunsmithView } from './components/GunsmithView';
 import { SupplyDropsView } from './components/SupplyDropsView';
 import { SquadLobbyView } from './components/SquadLobbyView';
 import { ArArena } from './components/ArArena';
+import { HudLayoutEditor } from './components/HudLayoutEditor';
+import { cloneDefaultHudLayout } from './services/profile';
 
 type Tab = 'play' | 'gunsmith' | 'drops' | 'leaderboard' | 'settings';
 
@@ -50,6 +53,7 @@ export const App: React.FC = () => {
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [arenaMode, setArenaMode] = useState<'solo' | 'squad' | null>(null);
+  const [showHudEditor, setShowHudEditor] = useState(false);
 
   const socketRef = useRef<SquadSocketClient | null>(null);
   const playerIdRef = useRef<string | null>(null);
@@ -274,6 +278,7 @@ export const App: React.FC = () => {
         playerId={playerId}
         socket={socketRef.current}
         lastServerMessage={lastMsg}
+        onUpdateProfile={updateProfile}
         onExit={handleExitArena}
       />
     );
@@ -492,6 +497,39 @@ export const App: React.FC = () => {
                 <p><strong>Low-Light Guard:</strong> Luma threshold {spec.rules.safety.lowLightLumaThreshold}</p>
                 <p><strong>Privacy:</strong> No camera video leaves your device — only RGB color samples & confidence scores are transmitted.</p>
               </div>
+            </div>
+
+            <div className="panel" style={{ gridColumn: '1 / -1' }}>
+              <div className="panel-head">
+                <div>
+                  <h2><SlidersHorizontal size={18} /> Custom AR HUD Buttons</h2>
+                  <p className="muted">
+                    Drag & resize FIRE, RELOAD, AIM, TECH, and Health/Ammo anywhere on screen to match your grip.
+                  </p>
+                </div>
+                <div className="row-actions">
+                  {profile.hudCustomized && (
+                    <span className="tier-pill">CUSTOM LAYOUT ACTIVE</span>
+                  )}
+                  <button
+                    className="btn-primary"
+                    onClick={() => setShowHudEditor((v) => !v)}
+                  >
+                    <SlidersHorizontal size={15} /> {showHudEditor ? 'Close Editor' : 'Customize HUD Buttons'}
+                  </button>
+                </div>
+              </div>
+
+              {showHudEditor && (
+                <HudLayoutEditor
+                  initialLayout={profile.hudLayout || cloneDefaultHudLayout()}
+                  onSave={(hudLayout, hudCustomized) => {
+                    updateProfile({ ...profile, hudLayout, hudCustomized });
+                    setShowHudEditor(false);
+                  }}
+                  onClose={() => setShowHudEditor(false)}
+                />
+              )}
             </div>
           </div>
         )}
