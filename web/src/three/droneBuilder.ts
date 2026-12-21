@@ -29,6 +29,13 @@ export function buildDroneMesh(colorHex: string, radius: number, isBoss: boolean
     roughness: 0.1,
   });
 
+  // Generous invisible hitbox sphere so shooting drones feels crisp and responsive
+  const hitbox = new THREE.Mesh(
+    new THREE.SphereGeometry(Math.max(0.68, radius * 1.9), 12, 12),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.0, depthWrite: false })
+  );
+  group.add(hitbox);
+
   // Central armored fuselage
   const chassis = new THREE.Mesh(
     new THREE.CylinderGeometry(radius * 0.48, radius * 0.36, radius * 0.38, 12),

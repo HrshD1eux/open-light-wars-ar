@@ -130,6 +130,52 @@ fun OpenLightWarsApp() {
                         podium = null
                         arenaMode = "squad"
                     }
+                    is ServerEvent.ShotFired -> {
+                        room = room?.let { r ->
+                            r.copy(players = r.players.map { p ->
+                                if (p.id == ev.shooterId) p.copy(ammo = ev.ammoRemaining) else p
+                            })
+                        }
+                    }
+                    is ServerEvent.ReloadStarted -> {
+                        room = room?.let { r ->
+                            r.copy(players = r.players.map { p ->
+                                if (p.id == ev.playerId) p.copy(reloading = true) else p
+                            })
+                        }
+                    }
+                    is ServerEvent.PlayerReloaded -> {
+                        room = room?.let { r ->
+                            r.copy(players = r.players.map { p ->
+                                if (p.id == ev.playerId) p.copy(reloading = false, ammo = ev.ammo) else p
+                            })
+                        }
+                    }
+                    is ServerEvent.PlayerHit -> {
+                        room = room?.let { r ->
+                            r.copy(players = r.players.map { p ->
+                                if (p.id == ev.targetId) p.copy(health = ev.targetHealth, alive = ev.targetHealth > 0) else p
+                            })
+                        }
+                    }
+                    is ServerEvent.PlayerTagged -> {
+                        room = room?.let { r ->
+                            r.copy(players = r.players.map { p ->
+                                when (p.id) {
+                                    ev.targetId -> p.copy(health = 0, alive = false, deaths = p.deaths + 1)
+                                    ev.attackerId -> p.copy(kills = p.kills + 1, score = p.score + 100)
+                                    else -> p
+                                }
+                            })
+                        }
+                    }
+                    is ServerEvent.PlayerRespawned -> {
+                        room = room?.let { r ->
+                            r.copy(players = r.players.map { p ->
+                                if (p.id == ev.playerId) p.copy(alive = true, health = ev.health, ammo = ev.ammo, reloading = false) else p
+                            })
+                        }
+                    }
                     is ServerEvent.MatchEnded -> {
                         room = ev.room
                         podium = ev.podium

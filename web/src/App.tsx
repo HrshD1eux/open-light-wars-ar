@@ -51,6 +51,8 @@ export const App: React.FC = () => {
   const [arenaMode, setArenaMode] = useState<'solo' | 'squad' | null>(null);
 
   const socketRef = useRef<SquadSocketClient | null>(null);
+  const playerIdRef = useRef<string | null>(null);
+  playerIdRef.current = playerId;
 
   const updateProfile = useCallback(
     (next: typeof profile) => {
@@ -78,6 +80,7 @@ export const App: React.FC = () => {
       (msg) => {
         setLastMsg(msg);
         if (msg.type === 'welcome') {
+          playerIdRef.current = msg.player_id;
           setPlayerId(msg.player_id);
           setRoom(msg.room);
           setPodium(null);
@@ -87,11 +90,87 @@ export const App: React.FC = () => {
           setRoom(msg.room);
           setPodium(null);
           setArenaMode('squad');
+        } else if (msg.type === 'shot_fired') {
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === msg.shooter_id ? { ...p, ammo: msg.ammo_remaining } : p
+                  ),
+                }
+              : prev
+          );
+        } else if (msg.type === 'reload_started') {
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === msg.player_id ? { ...p, reloading: true } : p
+                  ),
+                }
+              : prev
+          );
+        } else if (msg.type === 'player_reloaded') {
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === msg.player_id ? { ...p, reloading: false, ammo: msg.ammo } : p
+                  ),
+                }
+              : prev
+          );
+        } else if (msg.type === 'player_hit') {
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === msg.target_id
+                      ? { ...p, health: msg.target_health, alive: msg.target_health > 0 }
+                      : p
+                  ),
+                }
+              : prev
+          );
+        } else if (msg.type === 'player_tagged') {
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) => {
+                    if (p.id === msg.target_id) {
+                      return { ...p, health: 0, alive: false, deaths: p.deaths + 1 };
+                    }
+                    if (p.id === msg.attacker_id) {
+                      return { ...p, kills: p.kills + 1, score: p.score + 100 };
+                    }
+                    return p;
+                  }),
+                }
+              : prev
+          );
+        } else if (msg.type === 'player_respawned') {
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === msg.player_id
+                      ? { ...p, alive: true, health: msg.health, ammo: msg.ammo, reloading: false }
+                      : p
+                  ),
+                }
+              : prev
+          );
         } else if (msg.type === 'match_ended') {
           setRoom(msg.room);
           setPodium(msg.podium);
           setArenaMode(null);
-          const me = msg.room.players.find((p) => p.id === playerId);
+          const me = msg.room.players.find((p) => p.id === playerIdRef.current);
           if (me && (me.kills > 0 || me.score > 0)) {
             const earnedCoins = Math.max(15, Math.round((me.score + me.kills * 40) / 8));
             const earnedXp = Math.max(25, Math.round(me.score / 5 + me.kills * 30));
@@ -248,7 +327,16 @@ export const App: React.FC = () => {
                   Battle 5 AI drone archetypes and 11 boss waves (Warden through Overlord) in your room—works 100% offline or online.
                 </p>
               </div>
-              <button className="btn-primary btn-lg" onClick={() => setArenaMode('solo')}>
+              <button
+                className="btn-primary btn-lg"
+                onClick={() => {
+                  const el = document.documentElement;
+                  el.requestFullscreen?.().catch(() => {});
+                  const orient = screen.orientation as unknown as { lock?: (m: string) => Promise<void> };
+                  orient?.lock?.('landscape').catch(() => {});
+                  setArenaMode('solo');
+                }}
+              >
                 <Play size={18} /> Launch Solo AR
               </button>
             </section>

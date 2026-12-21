@@ -85,6 +85,7 @@ sealed class ServerEvent {
     data class Welcome(val playerId: String, val room: RoomSnapshot) : ServerEvent()
     data class RoomState(val room: RoomSnapshot) : ServerEvent()
     data class MatchStarted(val room: RoomSnapshot) : ServerEvent()
+    data class ShotFired(val shooterId: String, val ammoRemaining: Int) : ServerEvent()
     data class PlayerHit(val attackerId: String, val targetId: String, val damage: Int, val targetHealth: Int) : ServerEvent()
     data class PlayerTagged(
         val attackerId: String,
@@ -95,6 +96,7 @@ sealed class ServerEvent {
         val tagCardId: String,
         val respawnDelayMs: Long,
     ) : ServerEvent()
+    data class PlayerRespawned(val playerId: String, val health: Int, val ammo: Int) : ServerEvent()
     data class PlayerReloaded(val playerId: String, val ammo: Int) : ServerEvent()
     data class ReloadStarted(val playerId: String, val reloadMs: Long) : ServerEvent()
     data class GadgetTriggered(val attackerId: String, val affectedIds: List<String>, val effect: String) : ServerEvent()
@@ -347,6 +349,10 @@ class SquadNetworkClient {
                 )
                 "room_state" -> ServerEvent.RoomState(SpecEngine.json.decodeFromJsonElement(obj["room"]!!))
                 "match_started" -> ServerEvent.MatchStarted(SpecEngine.json.decodeFromJsonElement(obj["room"]!!))
+                "shot_fired" -> ServerEvent.ShotFired(
+                    obj["shooter_id"]!!.jsonPrimitive.content,
+                    obj["ammo_remaining"]!!.jsonPrimitive.int,
+                )
                 "player_hit" -> ServerEvent.PlayerHit(
                     obj["attacker_id"]!!.jsonPrimitive.content,
                     obj["target_id"]!!.jsonPrimitive.content,
@@ -361,6 +367,11 @@ class SquadNetworkClient {
                     obj["weapon_id"]!!.jsonPrimitive.content,
                     obj["tag_card_id"]!!.jsonPrimitive.content,
                     obj["respawn_delay_ms"]!!.jsonPrimitive.content.toLong(),
+                )
+                "player_respawned" -> ServerEvent.PlayerRespawned(
+                    obj["player_id"]!!.jsonPrimitive.content,
+                    obj["health"]!!.jsonPrimitive.int,
+                    obj["ammo"]!!.jsonPrimitive.int,
                 )
                 "reload_started" -> ServerEvent.ReloadStarted(
                     obj["player_id"]!!.jsonPrimitive.content,

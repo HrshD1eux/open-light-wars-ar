@@ -1,6 +1,8 @@
 package com.openlightwars.ar.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +30,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Refresh
@@ -59,11 +63,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.openlightwars.ar.audio.BlasterAudio
 import com.openlightwars.ar.model.GameSpec
@@ -77,7 +85,9 @@ import com.openlightwars.ar.sensors.SensorGuardManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
@@ -99,9 +109,16 @@ data class ActiveArDrone(
     val distanceMeters: Float,
 )
 
+private fun normalizeAngleRad(rad: Float): Float {
+    var a = rad
+    while (a > PI) a -= (2.0 * PI).toFloat()
+    while (a < -PI) a += (2.0 * PI).toFloat()
+    return a
+}
+
 @Composable
 fun ArArenaScreen(
-    mode: String, // "solo" | "squad"
+    mode: String,
     spec: GameSpec,
     weaponId: String,
     attachmentIds: List<String>,
@@ -116,9 +133,29 @@ fun ArArenaScreen(
     onExit: (score: Int, kills: Int, waveReached: Int) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val audio = remember { BlasterAudio(context) }
+
+    // Enable fullscreen immersive mode + auto-rotate sensor orientation while in Arena
+    DisposableEffect(Unit) {
+        val activity = context as? Activity
+        val window = activity?.window
+        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            activity?.requestedOrientation = prevOrientation
+            if (window != null) {
+                WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     var hasCameraPerm by remember {
         mutableStateOf(
@@ -155,6 +192,7 @@ fun ArArenaScreen(
     var damageFlash by remember { mutableStateOf(false) }
     var flashBlind by remember { mutableStateOf(false) }
     var bannerText by remember { mutableStateOf<String?>(null) }
+    var damagePopupText by remember { mutableStateOf<String?>(null) }
 
     // Solo state
     var soloWave by remember { mutableIntStateOf(1) }
@@ -174,6 +212,16 @@ fun ArArenaScreen(
     var seq by remember { mutableLongStateOf(1L) }
     var lastShotAt by remember { mutableLongStateOf(0L) }
     var gadgetCooldownUntil by remember { mutableLongStateOf(0L) }
+    var remainingSec by remember(room?.remainingSec) { mutableIntStateOf(room?.remainingSec?.toInt() ?: 180) }
+
+    LaunchedEffect(mode) {
+        if (mode == "squad") {
+            while (true) {
+                delay(1000L)
+                if (remainingSec > 0) remainingSec -= 1
+            }
+        }
+    }
 
     LaunchedEffect(enemies) {
         if (enemies.isNotEmpty() && enemies.none { it.id == selectedTargetId }) {
@@ -188,15 +236,19 @@ fun ArArenaScreen(
         }
     }
 
-    // Handle WebSocket events
+    // Handle WebSocket events (accurate server-reported real-time damage)
     LaunchedEffect(lastEvent) {
         when (lastEvent) {
             is ServerEvent.PlayerHit -> {
                 if (lastEvent.attackerId == playerId) {
                     audio.playHitMarker()
                     hitMarker = true
-                    delay(140)
+                    val tName = room?.players?.find { it.id == lastEvent.targetId }?.name ?: "Target"
+                    damagePopupText = "-${lastEvent.damage} HP ($tName)"
+                    delay(150)
                     hitMarker = false
+                    delay(700)
+                    damagePopupText = null
                 } else if (lastEvent.targetId == playerId) {
                     damageFlash = true
                     delay(180)
@@ -210,6 +262,7 @@ fun ArArenaScreen(
                     delay(lastEvent.respawnDelayMs)
                     tagCardPopup = null
                 } else if (lastEvent.attackerId == playerId) {
+                    audio.playElimination()
                     bannerText = "TAGGED ${lastEvent.targetName}! (+100)"
                     delay(1800)
                     bannerText = null
@@ -258,16 +311,16 @@ fun ArArenaScreen(
                     name = boss.name,
                     hp = boss.hp,
                     maxHp = boss.hp,
-                    speed = 1.2f,
-                    damage = 65,
-                    fireIntervalMs = 1500L,
-                    lastFiredAtMs = now + 900L,
+                    speed = 0.9f,
+                    damage = 55,
+                    fireIntervalMs = 1650L,
+                    lastFiredAtMs = now + 1100L,
                     score = 900,
                     color = parseHexColor(boss.color, Color.Red),
                     isBoss = true,
-                    angleRad = 0f,
+                    angleRad = yawRad,
                     pitchOffset = 0.05f,
-                    distanceMeters = 4.5f,
+                    distanceMeters = 4.4f,
                 )
             )
             return
@@ -284,20 +337,20 @@ fun ArArenaScreen(
                     maxHp = arch.hp,
                     speed = arch.speed,
                     damage = arch.damage,
-                    fireIntervalMs = arch.fireIntervalMs,
-                    lastFiredAtMs = now + 1000L + i * 300L,
+                    fireIntervalMs = arch.fireIntervalMs + 350L,
+                    lastFiredAtMs = now + 1200L + i * 300L,
                     score = arch.score,
                     color = parseHexColor(arch.color, Color.Cyan),
                     isBoss = false,
-                    angleRad = ((i.toFloat() / count) - 0.5f) * 1.6f,
-                    pitchOffset = (Random.nextFloat() - 0.5f) * 0.35f,
-                    distanceMeters = 3.5f + Random.nextFloat() * 2.5f,
+                    angleRad = yawRad + ((i.toFloat() / (count - 1).coerceAtLeast(1)) - 0.5f) * 1.2f,
+                    pitchOffset = (Random.nextFloat() - 0.5f) * 0.28f,
+                    distanceMeters = 3.2f + Random.nextFloat() * 1.6f,
                 )
             )
         }
     }
 
-    // Solo wave loop
+    // Solo wave loop (drones hold steady when aimed near crosshair)
     LaunchedEffect(mode) {
         if (mode == "solo") {
             spawnWave(1)
@@ -307,9 +360,13 @@ fun ArArenaScreen(
                 val now = System.currentTimeMillis()
                 for (i in drones.indices) {
                     val d = drones[i]
-                    drones[i] = d.copy(
-                        angleRad = d.angleRad + sin(now * 0.001f + i) * 0.015f * d.speed,
-                    )
+                    val delta = abs(normalizeAngleRad(d.angleRad - yawRad))
+                    val nextAngle = if (delta > 0.30f) {
+                        d.angleRad + sin(now * 0.0005f + i) * 0.006f * d.speed
+                    } else {
+                        d.angleRad
+                    }
+                    drones[i] = d.copy(angleRad = nextAngle)
                     if (now - d.lastFiredAtMs >= d.fireIntervalMs) {
                         drones[i] = drones[i].copy(lastFiredAtMs = now)
                         soloHp = (soloHp - d.damage).coerceAtLeast(0)
@@ -371,16 +428,21 @@ fun ArArenaScreen(
 
         if (mode == "solo") {
             val hitIdx = drones.indexOfFirst { d ->
-                abs(d.angleRad - yawRad) < 0.22f && abs(d.pitchOffset - pitchRad) < 0.24f
+                abs(normalizeAngleRad(d.angleRad - yawRad)) < 0.28f &&
+                    abs(d.pitchOffset - pitchRad) < 0.28f
             }
             if (hitIdx != -1) {
                 val target = drones[hitIdx]
-                val nextHp = (target.hp - stats.damage * stats.burst).coerceAtLeast(0)
+                val dmg = stats.damage * stats.burst
+                val nextHp = (target.hp - dmg).coerceAtLeast(0)
                 audio.playHitMarker()
                 scope.launch {
                     hitMarker = true
-                    delay(120)
+                    damagePopupText = "-$dmg HP"
+                    delay(140)
                     hitMarker = false
+                    delay(450)
+                    damagePopupText = null
                 }
                 if (nextHp == 0) {
                     soloScore += target.score
@@ -409,10 +471,18 @@ fun ArArenaScreen(
     val currentHp = if (mode == "solo") soloHp else meInRoom?.health ?: spec.rules.baseHealth
     val maxHp = if (mode == "solo") spec.rules.baseHealth else meInRoom?.maxHealth ?: spec.rules.baseHealth
 
+    // Compute off-screen Left/Right drone alerts
+    val leftNearest = if (mode == "solo") {
+        drones.filter { normalizeAngleRad(it.angleRad - yawRad) < -0.45f }.minByOrNull { it.distanceMeters }
+    } else null
+    val rightNearest = if (mode == "solo") {
+        drones.filter { normalizeAngleRad(it.angleRad - yawRad) > 0.45f }.minByOrNull { it.distanceMeters }
+    } else null
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF030610))
+            .background(Color(0xFFE2E8F0))
             .pointerInput(Unit) {
                 detectDragGestures { _, dragAmount ->
                     yawRad -= dragAmount.x * 0.003f
@@ -420,7 +490,6 @@ fun ArArenaScreen(
                 }
             },
     ) {
-        // Live CameraX feed
         if (hasCameraPerm) {
             val executor = remember { Executors.newSingleThreadExecutor() }
             AndroidView(
@@ -458,7 +527,7 @@ fun ArArenaScreen(
             )
         }
 
-        // AR Drones + Crosshair + Weapon HUD Canvas
+        // AR Drones + Crosshair + Tracer Canvas
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
             val cy = size.height / 2f
@@ -466,18 +535,18 @@ fun ArArenaScreen(
 
             if (mode == "solo") {
                 for (d in drones) {
-                    val dx = (d.angleRad - yawRad) * fovScale
+                    val dYaw = normalizeAngleRad(d.angleRad - yawRad)
+                    val dx = dYaw * fovScale
                     val dy = (d.pitchOffset - pitchRad) * fovScale
                     val sx = cx + dx
                     val sy = cy - dy
-                    val r = ((if (d.isBoss) 82f else 46f) * (4.5f / d.distanceMeters)).coerceIn(22f, 110f)
+                    val r = ((if (d.isBoss) 86f else 52f) * (4.5f / d.distanceMeters)).coerceIn(26f, 115f)
 
                     drawCircle(d.color.copy(alpha = 0.28f), r * 1.35f, Offset(sx, sy))
                     drawCircle(Color(0xFF0F172A), r, Offset(sx, sy))
                     drawCircle(d.color, r, Offset(sx, sy), style = Stroke(width = 5f))
                     drawCircle(d.color, r * 0.35f, Offset(sx, sy))
 
-                    // Drone HP bar
                     val barW = r * 2f
                     val hpFrac = (d.hp.toFloat() / d.maxHp).coerceIn(0f, 1f)
                     drawRect(Color(0xFF1E293B), Offset(sx - r, sy - r - 18f), androidx.compose.ui.geometry.Size(barW, 8f))
@@ -495,45 +564,13 @@ fun ArArenaScreen(
                 )
             }
 
-            // Center Crosshair
-            val retColor = if (hitMarker) Color(0xFFF43F5E) else if (ads) Color(0xFFFACC15) else Color(0xFF38BDF8)
+            val retColor = if (hitMarker) Color(0xFFDC2626) else if (ads) Color(0xFFD97706) else Color(0xFF0284C7)
             val rad = if (ads) 24f else 34f
             drawCircle(retColor, rad, Offset(cx, cy), style = Stroke(3f))
             drawCircle(retColor, 4f, Offset(cx, cy))
         }
 
-        if (mode == "squad" && enemies.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 104.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                enemies.forEach { enemy ->
-                    val active = selectedTargetId == enemy.id
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xD9050814))
-                            .border(
-                                1.dp,
-                                if (active) Color(0xFFFACC15) else Color(0x4438BDF8),
-                                RoundedCornerShape(999.dp),
-                            )
-                            .clickable { selectedTargetId = enemy.id }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            "${enemy.name} • ${if (enemy.alive) "${enemy.health}HP" else "TAGGED"}",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                        )
-                    }
-                }
-            }
-        }
-
-        // First-person Blaster Viewmodel at bottom-right
+        // First-person Blaster Viewmodel
         GunPreviewCanvas(
             weapon = weapon,
             attachments = attachmentIds,
@@ -541,7 +578,7 @@ fun ArArenaScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 12.dp, bottom = 115.dp)
-                .size(width = 210.dp, height = 120.dp),
+                .size(width = 200.dp, height = 110.dp),
         )
 
         // Top HUD
@@ -555,23 +592,113 @@ fun ArArenaScreen(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xCC050814))
-                    .border(1.dp, Color(0x4438BDF8), RoundedCornerShape(999.dp))
+                    .background(Color(0xE6FFFFFF))
+                    .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(999.dp))
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
                     if (mode == "solo") "WAVE $soloWave  •  $soloScore PTS  •  $soloKills KILLS"
-                    else "ROOM ${room?.code ?: ""}  •  ${room?.remainingSec ?: 0}s  •  K/D ${meInRoom?.kills ?: 0}/${meInRoom?.deaths ?: 0}",
-                    color = Color.White,
+                    else "ROOM ${room?.code ?: ""}  •  ${remainingSec}s  •  K/D ${meInRoom?.kills ?: 0}/${meInRoom?.deaths ?: 0}",
+                    color = Color(0xFF0F172A),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
             Button(
                 onClick = { onExit(soloScore, soloKills, soloWave) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC0F172A)),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xE6FFFFFF), contentColor = Color(0xFF0F172A)),
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Exit", tint = Color.White)
+                Icon(Icons.Default.Close, contentDescription = "Exit")
+            }
+        }
+
+        // Solo Off-Screen Left/Right Drone Arrows
+        leftNearest?.let {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xF0F59E0B))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.ChevronLeft, contentDescription = null, tint = Color.Black)
+                Text("DRONE LEFT (${String.format("%.1f", it.distanceMeters)}m)", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+            }
+        }
+        rightNearest?.let {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xF0F59E0B))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("DRONE RIGHT (${String.format("%.1f", it.distanceMeters)}m)", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color.Black)
+            }
+        }
+
+        // Live Squad Players Roster (Names + Real-Time Health Bars)
+        if (mode == "squad" && room != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 14.dp, top = 62.dp)
+                    .width(210.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                room.players.forEach { p ->
+                    val isMe = p.id == playerId
+                    val active = selectedTargetId == p.id
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) Color(0xF2FFFBEB) else Color(0xE8FFFFFF))
+                            .border(1.dp, if (active) Color(0xFFD97706) else Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isMe) { selectedTargetId = p.id }
+                            .padding(8.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                "${p.name}${if (isMe) " (YOU)" else ""}",
+                                color = Color(0xFF0F172A),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                            )
+                            Text(
+                                if (p.alive) "${p.health}/${p.maxHealth}" else "TAGGED",
+                                color = if (p.alive) Color(0xFF0F172A) else Color(0xFFDC2626),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { (p.health.toFloat() / p.maxHealth.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 3.dp).height(5.dp),
+                            color = if (isMe) Color(0xFF0284C7) else Color(0xFFDC2626),
+                            trackColor = Color(0xFFE2E8F0),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Exact Real-Time Damage Popup
+        damagePopupText?.let { txt ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 70.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xEEDC2626))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(txt, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
             }
         }
 
@@ -584,7 +711,7 @@ fun ArArenaScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (speedLocked) {
-                GuardBadge("SPEED LOCK: Slow down (< ${spec.rules.safety.speedLockMetersPerSec} m/s)", Color(0xFFF43F5E))
+                GuardBadge("SPEED LOCK: Slow down (< ${spec.rules.safety.speedLockMetersPerSec} m/s)", Color(0xFFDC2626))
             }
             if (lowLight) {
                 GuardBadge("LOW LIGHT: Move to brighter area", Color(0xFFF59E0B))
@@ -608,31 +735,46 @@ fun ArArenaScreen(
                 modifier = Modifier
                     .width(175.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xCC050814))
-                    .border(1.dp, Color(0x4438BDF8), RoundedCornerShape(14.dp))
+                    .background(Color(0xE8FFFFFF))
+                    .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(14.dp))
                     .padding(10.dp)
             ) {
-                Text("SHIELD $currentHp/$maxHp", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("MY HEALTH $currentHp/$maxHp", color = Color(0xFF0F172A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 LinearProgressIndicator(
                     progress = { (currentHp.toFloat() / maxHp.coerceAtLeast(1)).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    color = Color(0xFF34D399),
-                    trackColor = Color(0xFF1E293B),
+                    color = Color(0xFF10B981),
+                    trackColor = Color(0xFFE2E8F0),
                 )
                 Text(
                     if (reloading) "${weapon.name}: RELOADING..." else "${weapon.name}: $ammo/${stats.magSize}",
-                    color = Color(0xFF38BDF8),
+                    color = Color(0xFF0284C7),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { ads = !ads }, colors = ButtonDefaults.buttonColors(containerColor = if (ads) Color(0xFFFACC15) else Color(0xFF0F172A))) {
-                    Icon(Icons.Default.GpsFixed, contentDescription = "Aim", tint = if (ads) Color.Black else Color.White)
+                Button(
+                    onClick = { ads = !ads },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (ads) Color(0xFFFACC15) else Color(0xE8FFFFFF),
+                        contentColor = Color(0xFF0F172A),
+                    ),
+                ) {
+                    Icon(Icons.Default.GpsFixed, contentDescription = "Aim")
                 }
-                Button(onClick = { triggerReload() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A))) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = Color.White)
+                Button(
+                    onClick = { triggerReload() },
+                    enabled = !reloading,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xE8FFFFFF),
+                        contentColor = Color(0xFF0F172A),
+                    ),
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Reload", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("RELOAD", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 Button(
                     onClick = {
@@ -649,16 +791,19 @@ fun ArArenaScreen(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xE8FFFFFF),
+                        contentColor = Color(0xFF0284C7),
+                    ),
                 ) {
-                    Icon(Icons.Default.Shield, contentDescription = "Tech", tint = Color(0xFF38BDF8))
+                    Icon(Icons.Default.Shield, contentDescription = "Tech")
                 }
                 Box(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFF43F5E))
-                        .border(2.dp, Color(0xFFFDA4AF), CircleShape)
+                        .background(Color(0xFFDC2626))
+                        .border(2.dp, Color(0xFFFECACA), CircleShape)
                         .clickable { handleFire() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -674,15 +819,15 @@ fun ArArenaScreen(
                     .align(Alignment.Center)
                     .padding(24.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xF0050814))
+                    .background(Color(0xF5FFFFFF))
                     .border(2.dp, accent, RoundedCornerShape(18.dp))
                     .padding(24.dp),
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(who, color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                     Spacer(Modifier.height(6.dp))
-                    Text(title, color = Color.White, fontWeight = FontWeight.Black, fontSize = 24.sp)
-                    Text("Respawning...", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    Text(title, color = Color(0xFF0F172A), fontWeight = FontWeight.Black, fontSize = 24.sp)
+                    Text("Respawning...", color = Color(0xFF475569), fontSize = 12.sp)
                 }
             }
         }
@@ -693,23 +838,23 @@ fun ArArenaScreen(
                     .align(Alignment.Center)
                     .padding(24.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xF2050814))
-                    .border(2.dp, Color(0xFFF43F5E), RoundedCornerShape(18.dp))
+                    .background(Color(0xF5FFFFFF))
+                    .border(2.dp, Color(0xFFDC2626), RoundedCornerShape(18.dp))
                     .padding(24.dp),
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("WAVE $soloWave COMPLETE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                    Text("Score: $soloScore • Kills: $soloKills", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                    Text("WAVE $soloWave COMPLETE", color = Color(0xFF0F172A), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text("Score: $soloScore • Kills: $soloKills", color = Color(0xFF475569), fontSize = 13.sp)
                     Spacer(Modifier.height(12.dp))
                     Button(onClick = { onExit(soloScore, soloKills, soloWave) }) {
-                        Text("Claim XP & Save Score")
+                        Text("Claim Coins & Save Score")
                     }
                 }
             }
         }
 
         if (damageFlash && !hideFlashes) {
-            Box(Modifier.fillMaxSize().border(14.dp, Color(0xAAF43F5E)))
+            Box(Modifier.fillMaxSize().border(14.dp, Color(0xAADC2626)))
         }
         if (flashBlind && !hideFlashes) {
             Box(Modifier.fillMaxSize().background(Color(0xEEFFFFFF)), contentAlignment = Alignment.Center) {
@@ -724,7 +869,7 @@ private fun GuardBadge(text: String, color: Color) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(color.copy(alpha = 0.9f))
+            .background(color.copy(alpha = 0.92f))
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

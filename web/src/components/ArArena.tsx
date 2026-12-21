@@ -3,9 +3,12 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   Flame,
   LogOut,
+  Maximize2,
   RotateCcw,
   ShieldAlert,
   Target,
@@ -54,7 +57,21 @@ interface ActiveDrone {
   elevation: number;
   distance: number;
   bobPhase: number;
+  color: string;
   mesh: THREE.Group;
+}
+
+interface DroneRadarState {
+  leftNearestDist: number | null;
+  rightNearestDist: number | null;
+  blips: Array<{ uid: string; deltaNorm: number; color: string; isBoss: boolean }>;
+}
+
+function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
 }
 
 export const ArArena: React.FC<ArArenaProps> = ({
@@ -80,6 +97,8 @@ export const ArArena: React.FC<ArArenaProps> = ({
   const [flashBlind, setFlashBlind] = useState(false);
   const [damageFlash, setDamageFlash] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [damagePopup, setDamagePopup] = useState<{ text: string; key: number } | null>(null);
+  const [remainingSec, setRemainingSec] = useState(room?.remainingSec ?? spec.rules.matchDurationSec);
 
   // Solo state
   const [soloWave, setSoloWave] = useState(1);
@@ -90,6 +109,11 @@ export const ArArena: React.FC<ArArenaProps> = ({
   const [activeCoreBonus, setActiveCoreBonus] = useState<string | null>(null);
   const [soloGameOver, setSoloGameOver] = useState(false);
   const [bossHud, setBossHud] = useState<{ name: string; hp: number; maxHp: number; color: string } | null>(null);
+  const [droneRadar, setDroneRadar] = useState<DroneRadarState>({
+    leftNearestDist: null,
+    rightNearestDist: null,
+    blips: [],
+  });
 
   // Ammo & reload state
   const attachmentIds = useMemo(
@@ -184,6 +208,40 @@ export const ArArena: React.FC<ArArenaProps> = ({
     };
   }, []);
 
+  // Auto-enter fullscreen + landscape orientation on arena launch, restore on exit
+  const enterFullscreenLandscape = useCallback(() => {
+    const el = document.documentElement;
+    el.requestFullscreen?.().catch(() => {});
+    const orient = screen.orientation as unknown as { lock?: (m: string) => Promise<void> };
+    orient?.lock?.('landscape').catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    enterFullscreenLandscape();
+    return () => {
+      const orient = screen.orientation as unknown as { unlock?: () => void };
+      orient?.unlock?.();
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    };
+  }, [enterFullscreenLandscape]);
+
+  // Smooth 1s match timer in Squad mode
+  useEffect(() => {
+    if (room?.remainingSec != null) {
+      setRemainingSec(room.remainingSec);
+    }
+  }, [room?.remainingSec]);
+
+  useEffect(() => {
+    if (mode !== 'squad') return;
+    const id = window.setInterval(() => {
+      setRemainingSec((s) => Math.max(0, s - 1));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [mode]);
+
   // Sync selected target in Squad mode
   useEffect(() => {
     if (mode === 'squad' && enemiesInRoom.length > 0 && !enemiesInRoom.some((e) => e.id === selectedTargetId)) {
@@ -199,7 +257,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
     }
   }, [mode, meInRoom]);
 
-  // Handle incoming WebSocket combat events
+  // Handle incoming WebSocket combat events (exact real-time server damage)
   useEffect(() => {
     if (mode !== 'squad' || !lastServerMessage) return;
 
@@ -207,16 +265,23 @@ export const ArArena: React.FC<ArArenaProps> = ({
       if (lastServerMessage.attacker_id === playerId) {
         soundEngine.playHitMarker(lastServerMessage.damage >= 140);
         setHitMarker(lastServerMessage.damage >= 140 ? 'crit' : 'hit');
-        setTimeout(() => setHitMarker('none'), 160);
+        const targetName =
+          room?.players.find((p) => p.id === lastServerMessage.target_id)?.name || 'Target';
+        setDamagePopup({
+          text: `-${lastServerMessage.damage} HP (${targetName})`,
+          key: Date.now(),
+        });
+        scheduleTimeout(() => setHitMarker('none'), 160);
+        scheduleTimeout(() => setDamagePopup(null), 900);
       } else if (lastServerMessage.target_id === playerId) {
         setDamageFlash(true);
-        setTimeout(() => setDamageFlash(false), 220);
+        scheduleTimeout(() => setDamageFlash(false), 220);
       }
     } else if (lastServerMessage.type === 'player_tagged') {
       if (lastServerMessage.attacker_id === playerId) {
         soundEngine.playElimination();
         setStatusBanner(`TAGGED ${lastServerMessage.target_name}! (+100)`);
-        setTimeout(() => setStatusBanner(null), 2200);
+        scheduleTimeout(() => setStatusBanner(null), 2200);
       }
       if (lastServerMessage.target_id === playerId) {
         const card =
@@ -231,7 +296,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
           subtitle: card.subtitle,
           accent: card.accent,
         });
-        setTimeout(() => setTagCardPopup(null), lastServerMessage.respawn_delay_ms);
+        scheduleTimeout(() => setTagCardPopup(null), lastServerMessage.respawn_delay_ms);
       }
     } else if (lastServerMessage.type === 'gadget_triggered') {
       if (
@@ -241,7 +306,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
       ) {
         soundEngine.playFlashbang();
         setFlashBlind(true);
-        setTimeout(() => setFlashBlind(false), 2800);
+        scheduleTimeout(() => setFlashBlind(false), 2800);
       } else if (
         lastServerMessage.effect === 'instant_cooldown' &&
         lastServerMessage.attacker_id === playerId
@@ -250,7 +315,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
         setReloading(false);
         setAmmo(effectiveStats.magSize);
         setStatusBanner('COOLDOWN DEVICE: BLASTER READY');
-        setTimeout(() => setStatusBanner(null), 1600);
+        scheduleTimeout(() => setStatusBanner(null), 1600);
       }
     } else if (lastServerMessage.type === 'reload_started' && lastServerMessage.player_id === playerId) {
       setReloading(true);
@@ -260,9 +325,20 @@ export const ArArena: React.FC<ArArenaProps> = ({
       setAmmo(lastServerMessage.ammo);
     } else if (lastServerMessage.type === 'error') {
       setStatusBanner(lastServerMessage.message);
-      setTimeout(() => setStatusBanner(null), 2000);
+      scheduleTimeout(() => setStatusBanner(null), 2000);
     }
-  }, [lastServerMessage, mode, playerId, profile.hideFlashes, spec.tagCards, spec.weapons, effectiveStats.magSize]);
+  }, [
+    lastServerMessage,
+    mode,
+    playerId,
+    room?.players,
+    profile.hideFlashes,
+    spec.tagCards,
+    spec.weapons,
+    effectiveStats.magSize,
+    weaponSpec.category,
+    scheduleTimeout,
+  ]);
 
   // Gadget cooldown ticker
   useEffect(() => {
@@ -280,7 +356,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
     async function initCamera() {
       if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraError('Camera API unavailable — running Holo-Grid AR Simulation');
+        setCameraError('Camera API unavailable — Holo-Grid AR Simulation');
         return;
       }
       try {
@@ -367,13 +443,12 @@ export const ArArena: React.FC<ArArenaProps> = ({
     };
   }, [spec.rules.safety.speedLockMetersPerSec]);
 
-  // Spawn Solo Wave helper
+  // Spawn Solo Wave helper (forward-friendly spread & steady hover)
   const spawnSoloWave = useCallback(
     (waveNum: number) => {
       const scene = sceneRef.current;
       if (!scene) return;
 
-      // Clear old meshes
       for (const d of dronesRef.current) {
         scene.remove(d.mesh);
       }
@@ -382,13 +457,14 @@ export const ArArena: React.FC<ArArenaProps> = ({
       const bossSpec = spec.soloBosses.find((b) => b.wave === waveNum);
       if (bossSpec) {
         const uid = `boss_${waveNum}`;
-        const mesh = buildDroneMesh(bossSpec.color, 0.72, true);
+        const mesh = buildDroneMesh(bossSpec.color, 0.78, true);
+        mesh.userData.droneUid = uid;
         mesh.traverse((obj) => {
           obj.userData.droneUid = uid;
         });
-        const angle = (Math.random() - 0.5) * 1.4;
-        const distance = 4.6;
-        mesh.position.set(Math.sin(angle) * distance, 0.35, -Math.cos(angle) * distance);
+        const angle = yawRef.current + (Math.random() - 0.5) * 0.6;
+        const distance = 4.4;
+        mesh.position.set(Math.sin(angle) * distance, 0.25, -Math.cos(angle) * distance);
         scene.add(mesh);
 
         dronesRef.current.push({
@@ -396,17 +472,18 @@ export const ArArena: React.FC<ArArenaProps> = ({
           name: bossSpec.name,
           hp: bossSpec.hp,
           maxHp: bossSpec.hp,
-          speed: 1.35,
-          damage: 65,
-          fireIntervalMs: 1450,
-          lastFiredAt: performance.now() + 900,
+          speed: 1.0,
+          damage: 55,
+          fireIntervalMs: 1600,
+          lastFiredAt: performance.now() + 1100,
           score: 800 + waveNum * 40,
           isBoss: true,
           bossSpec,
           angle,
-          elevation: 0.35,
+          elevation: 0.25,
           distance,
           bobPhase: 0,
+          color: bossSpec.color,
           mesh,
         });
         setBossHud({ name: bossSpec.name, hp: bossSpec.hp, maxHp: bossSpec.hp, color: bossSpec.color });
@@ -416,21 +493,24 @@ export const ArArena: React.FC<ArArenaProps> = ({
       }
 
       setBossHud(null);
-      const count = Math.min(8, 2 + Math.floor(waveNum * 0.85));
+      const count = Math.min(7, 2 + Math.floor(waveNum * 0.8));
       const pool: SoloDroneSpec[] = spec.soloDrones;
       const maxUnlockedIdx = Math.min(pool.length, 1 + Math.floor(waveNum / 2));
 
       for (let i = 0; i < count; i++) {
         const archetype = pool[Math.floor(Math.random() * maxUnlockedIdx)];
-        const scaledHp = Math.round(archetype.hp * (1 + (waveNum - 1) * 0.1));
+        const scaledHp = Math.round(archetype.hp * (1 + (waveNum - 1) * 0.08));
         const uid = `drone_${waveNum}_${i}_${Math.random().toString(36).slice(2, 6)}`;
         const mesh = buildDroneMesh(archetype.color, archetype.radius, false);
+        mesh.userData.droneUid = uid;
         mesh.traverse((obj) => {
           obj.userData.droneUid = uid;
         });
-        const angle = ((i / count) - 0.5) * 2.4 + (Math.random() - 0.5) * 0.3;
-        const distance = 3.4 + Math.random() * 2.6;
-        const elevation = (Math.random() - 0.3) * 1.0;
+        // Spawn across a clear, accessible forward arc around current facing direction
+        const angle =
+          yawRef.current + ((i / Math.max(1, count - 1)) - 0.5) * 1.3 + (Math.random() - 0.5) * 0.2;
+        const distance = 3.2 + Math.random() * 1.6;
+        const elevation = (Math.random() - 0.4) * 0.55;
         mesh.position.set(Math.sin(angle) * distance, elevation, -Math.cos(angle) * distance);
         scene.add(mesh);
 
@@ -441,14 +521,15 @@ export const ArArena: React.FC<ArArenaProps> = ({
           maxHp: scaledHp,
           speed: archetype.speed,
           damage: archetype.damage,
-          fireIntervalMs: archetype.fireIntervalMs,
-          lastFiredAt: performance.now() + 800 + Math.random() * 1400,
+          fireIntervalMs: archetype.fireIntervalMs + 350,
+          lastFiredAt: performance.now() + 1200 + Math.random() * 1400,
           score: archetype.score,
           isBoss: false,
           angle,
           elevation,
           distance,
           bobPhase: Math.random() * Math.PI * 2,
+          color: archetype.color,
           mesh,
         });
       }
@@ -478,19 +559,18 @@ export const ArArena: React.FC<ArArenaProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(host.clientWidth, host.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.25;
+    renderer.toneMappingExposure = 1.3;
     host.innerHTML = '';
     host.appendChild(renderer.domElement);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
-    const dirLight = new THREE.DirectionalLight(0x38bdf8, 2.3);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.0));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.5);
     dirLight.position.set(1, 3, 2);
     scene.add(dirLight);
 
-    // Attach 3D viewmodel weapon to camera
     const built = buildModularWeapon(weaponSpec, attachmentIds, skinSpec);
     built.root.scale.setScalar(0.58);
     built.root.position.set(0.18, -0.17, -0.36);
@@ -500,7 +580,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
     muzzleAnchorRef.current = built.muzzleAnchor;
     muzzleFlashRef.current = built.muzzleFlash;
 
-    // Desktop drag-to-aim fallback
+    // Desktop/Touch drag-to-aim fallback
     let dragging = false;
     let lastX = 0;
     let lastY = 0;
@@ -532,13 +612,13 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
     let raf = 0;
     let lastTime = performance.now();
+    let lastRadarSync = 0;
 
     const animate = (now: number) => {
       raf = requestAnimationFrame(animate);
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
 
-      // Apply camera orientation & ADS FOV
       camera.rotation.order = 'YXZ';
       camera.rotation.y = yawRef.current;
       camera.rotation.x = pitchRef.current;
@@ -549,7 +629,6 @@ export const ArArena: React.FC<ArArenaProps> = ({
         camera.updateProjectionMatrix();
       }
 
-      // Viewmodel ADS & recoil spring
       if (weaponGroupRef.current) {
         recoilRef.current = Math.max(0, recoilRef.current - dt * 6.5);
         const isAds = adsActiveRef.current;
@@ -577,7 +656,6 @@ export const ArArena: React.FC<ArArenaProps> = ({
         );
       }
 
-      // Update tracers
       for (let i = tracersRef.current.length - 1; i >= 0; i--) {
         if (now >= tracersRef.current[i].expiresAt) {
           scene.remove(tracersRef.current[i].mesh);
@@ -585,11 +663,20 @@ export const ArArena: React.FC<ArArenaProps> = ({
         }
       }
 
-      // Update Solo drones & AI fire
+      // Update Solo drones (hover steadily when inside crosshair, gentle drift otherwise)
       if (mode === 'solo' && soloHpRef.current > 0) {
+        const cameraForwardYaw = -yawRef.current;
+        let leftDist: number | null = null;
+        let rightDist: number | null = null;
+        const blips: DroneRadarState['blips'] = [];
+
         for (const d of dronesRef.current) {
-          d.angle += Math.sin(now * 0.0007 + d.bobPhase) * d.speed * 0.22 * dt;
-          const bobY = Math.sin(now * 0.0024 + d.bobPhase) * 0.18;
+          const deltaYaw = normalizeAngle(d.angle - cameraForwardYaw);
+          // Freeze lateral drift when aimed near the drone so shots land fairly
+          if (Math.abs(deltaYaw) > 0.32) {
+            d.angle += Math.sin(now * 0.0005 + d.bobPhase) * d.speed * 0.055 * dt;
+          }
+          const bobY = Math.sin(now * 0.002 + d.bobPhase) * 0.10;
           d.mesh.position.set(
             Math.sin(d.angle) * d.distance,
             d.elevation + bobY,
@@ -601,11 +688,22 @@ export const ArArena: React.FC<ArArenaProps> = ({
           const halo = d.mesh.getObjectByName('boss_halo');
           if (halo) halo.rotation.x += dt * 1.4;
 
+          if (deltaYaw < -0.45 && (leftDist === null || d.distance < leftDist)) {
+            leftDist = d.distance;
+          } else if (deltaYaw > 0.45 && (rightDist === null || d.distance < rightDist)) {
+            rightDist = d.distance;
+          }
+          blips.push({
+            uid: d.uid,
+            deltaNorm: THREE.MathUtils.clamp(deltaYaw / Math.PI, -1, 1),
+            color: d.color,
+            isBoss: d.isBoss,
+          });
+
           if (now - d.lastFiredAt >= d.fireIntervalMs) {
             d.lastFiredAt = now;
-            // Drone attacks player
             setDamageFlash(true);
-            setTimeout(() => setDamageFlash(false), 180);
+            scheduleTimeout(() => setDamageFlash(false), 180);
             setSoloHp((prev) => {
               const next = Math.max(0, prev - d.damage);
               if (next === 0) {
@@ -614,6 +712,15 @@ export const ArArena: React.FC<ArArenaProps> = ({
               return next;
             });
           }
+        }
+
+        if (now - lastRadarSync > 90) {
+          lastRadarSync = now;
+          setDroneRadar({
+            leftNearestDist: leftDist,
+            rightNearestDist: rightDist,
+            blips,
+          });
         }
       }
 
@@ -638,9 +745,8 @@ export const ArArena: React.FC<ArArenaProps> = ({
       pmrem.dispose();
       renderer.dispose();
     };
-  }, [weaponSpec, attachmentIds, skinSpec, mode, spawnSoloWave]);
+  }, [weaponSpec, attachmentIds, skinSpec, mode, spawnSoloWave, scheduleTimeout]);
 
-  // Analyze center-crosshair RGB + foreground contrast score from live rear camera feed
   const analyzeReticleFrame = (): {
     hasCameraFrame: boolean;
     rgb: RgbColor | null;
@@ -689,7 +795,6 @@ export const ArArena: React.FC<ArArenaProps> = ({
     const avgBorderLuma = borderLuma / (borderPx.length / 4);
     const contrast = Math.min(1, Math.abs(avgCenterLuma - avgBorderLuma) / 55);
     const confidence = Number(Math.min(0.95, 0.32 + contrast * 0.63).toFixed(2));
-    // Approximate engagement distance from indoor room baseline (3.5m..12m)
     const estimatedDistanceMeters = Number((4.0 + (1 - contrast) * 6.0).toFixed(1));
 
     return {
@@ -744,16 +849,16 @@ export const ArArena: React.FC<ArArenaProps> = ({
       activeCoreRef.current === 'quick_reload'
         ? effectiveStats.reloadMs * 0.55
         : effectiveStats.reloadMs;
-    setTimeout(() => {
+    scheduleTimeout(() => {
       setAmmo(effectiveStats.magSize);
       setReloading(false);
     }, reloadDelay);
-  }, [reloading, ammo, effectiveStats.magSize, effectiveStats.reloadMs, mode, socket, weaponSpec.category]);
+  }, [reloading, ammo, effectiveStats.magSize, effectiveStats.reloadMs, mode, socket, weaponSpec.category, scheduleTimeout]);
 
   const handleFire = () => {
     if (speedLock) {
       setStatusBanner('SPEED LOCK ACTIVE — Slow down below 1.65 m/s to fire');
-      setTimeout(() => setStatusBanner(null), 1500);
+      scheduleTimeout(() => setStatusBanner(null), 1500);
       return;
     }
     if (reloading) return;
@@ -784,11 +889,10 @@ export const ArArena: React.FC<ArArenaProps> = ({
       const nextAmmo = ammo - 1;
       setAmmo(nextAmmo);
       if (nextAmmo === 0 && spec.rules.autoReloadOnEmpty && mode === 'solo') {
-        setTimeout(() => triggerReload(), 60);
+        scheduleTimeout(() => triggerReload(), 60);
       }
     }
 
-    // Raycast from screen center
     const camera = cameraRef.current;
     const scene = sceneRef.current;
     if (camera && scene) {
@@ -800,66 +904,82 @@ export const ArArena: React.FC<ArArenaProps> = ({
       if (mode === 'solo') {
         const meshes = dronesRef.current.map((d) => d.mesh);
         const hits = raycaster.intersectObjects(meshes, true);
+        let droneIdx = -1;
+
         if (hits.length > 0) {
           endPos.copy(hits[0].point);
           const hitUid = hits[0].object.userData?.droneUid as string | undefined;
-          const droneIdx = hitUid
-            ? dronesRef.current.findIndex((d) => d.uid === hitUid)
-            : -1;
+          droneIdx = hitUid ? dronesRef.current.findIndex((d) => d.uid === hitUid) : -1;
+        }
+
+        // Forgiving angular cone fallback if aimed closely at drone
+        if (droneIdx === -1) {
+          const cameraForwardYaw = -yawRef.current;
+          droneIdx = dronesRef.current.findIndex((d) => {
+            const dy = Math.abs(normalizeAngle(d.angle - cameraForwardYaw));
+            const dp = Math.abs(Math.atan2(d.elevation, d.distance) - pitchRef.current);
+            return dy < 0.24 && dp < 0.26;
+          });
           if (droneIdx !== -1) {
-            const target = dronesRef.current[droneIdx];
-            let dmg = effectiveStats.damage * effectiveStats.burst;
-            if (activeCoreRef.current === 'damage_25') dmg = Math.round(dmg * 1.25);
-            if (activeCoreRef.current === 'crit_overcharge') dmg = Math.round(dmg * 1.4);
+            endPos.copy(dronesRef.current[droneIdx].mesh.position);
+          }
+        }
 
-            target.hp = Math.max(0, target.hp - dmg);
-            soundEngine.playHitMarker(target.isBoss);
-            setHitMarker(target.isBoss ? 'crit' : 'hit');
-            setTimeout(() => setHitMarker('none'), 140);
+        if (droneIdx !== -1) {
+          const target = dronesRef.current[droneIdx];
+          let dmg = effectiveStats.damage * effectiveStats.burst;
+          if (activeCoreRef.current === 'damage_25') dmg = Math.round(dmg * 1.25);
+          if (activeCoreRef.current === 'crit_overcharge') dmg = Math.round(dmg * 1.4);
 
-            if (activeCoreRef.current === 'vampiric_hit') {
-              setSoloHp((hp) => Math.min(soloMaxHp, hp + 12));
+          target.hp = Math.max(0, target.hp - dmg);
+          soundEngine.playHitMarker(target.isBoss);
+          setHitMarker(target.isBoss ? 'crit' : 'hit');
+          setDamagePopup({ text: `-${dmg} HP`, key: Date.now() });
+          scheduleTimeout(() => setHitMarker('none'), 140);
+          scheduleTimeout(() => setDamagePopup(null), 700);
+
+          if (activeCoreRef.current === 'vampiric_hit') {
+            setSoloHp((hp) => Math.min(soloMaxHp, hp + 12));
+          }
+
+          if (target.isBoss) {
+            setBossHud({
+              name: target.name,
+              hp: target.hp,
+              maxHp: target.maxHp,
+              color: target.bossSpec?.color || '#F43F5E',
+            });
+          }
+
+          if (target.hp === 0) {
+            scene.remove(target.mesh);
+            dronesRef.current.splice(droneIdx, 1);
+            soundEngine.playElimination();
+            const mult = activeCoreRef.current === 'double_score' ? 2 : 1;
+            setSoloScore((s) => s + target.score * mult);
+            setSoloKills((k) => k + 1);
+
+            if (target.bossSpec) {
+              const bonus = target.bossSpec.coreBonus;
+              setActiveCoreBonus(bonus);
+              if (bonus === 'max_hp_650') {
+                setSoloMaxHp(650);
+                setSoloHp(650);
+              } else if (bonus === 'shield_boost') {
+                setSoloHp((hp) => Math.min(soloMaxHp, hp + 200));
+              } else if (bonus === 'infinite_mag_10s') {
+                scheduleTimeout(() => {
+                  setActiveCoreBonus((cur) => (cur === 'infinite_mag_10s' ? null : cur));
+                }, 10000);
+              }
+              setStatusBanner(`BOSS CORE ABSORBED: ${bonus.replace(/_/g, ' ').toUpperCase()}`);
+              scheduleTimeout(() => setStatusBanner(null), 2600);
             }
 
-            if (target.isBoss) {
-              setBossHud({
-                name: target.name,
-                hp: target.hp,
-                maxHp: target.maxHp,
-                color: target.bossSpec?.color || '#F43F5E',
-              });
-            }
-
-            if (target.hp === 0) {
-              scene.remove(target.mesh);
-              dronesRef.current.splice(droneIdx, 1);
-              soundEngine.playElimination();
-              const mult = activeCoreRef.current === 'double_score' ? 2 : 1;
-              setSoloScore((s) => s + target.score * mult);
-              setSoloKills((k) => k + 1);
-
-              if (target.bossSpec) {
-                const bonus = target.bossSpec.coreBonus;
-                setActiveCoreBonus(bonus);
-                if (bonus === 'max_hp_650') {
-                  setSoloMaxHp(650);
-                  setSoloHp(650);
-                } else if (bonus === 'shield_boost') {
-                  setSoloHp((hp) => Math.min(soloMaxHp, hp + 200));
-                } else if (bonus === 'infinite_mag_10s') {
-                  scheduleTimeout(() => {
-                    setActiveCoreBonus((cur) => (cur === 'infinite_mag_10s' ? null : cur));
-                  }, 10000);
-                }
-                setStatusBanner(`BOSS CORE ABSORBED: ${bonus.replace(/_/g, ' ').toUpperCase()}`);
-                scheduleTimeout(() => setStatusBanner(null), 2600);
-              }
-
-              if (dronesRef.current.length === 0) {
-                const nextW = soloWaveRef.current + 1;
-                setSoloWave(nextW);
-                scheduleTimeout(() => spawnSoloWave(nextW), 1100);
-              }
+            if (dronesRef.current.length === 0) {
+              const nextW = soloWaveRef.current + 1;
+              setSoloWave(nextW);
+              scheduleTimeout(() => spawnSoloWave(nextW), 1100);
             }
           }
         }
@@ -912,17 +1032,16 @@ export const ArArena: React.FC<ArArenaProps> = ({
         if (dronesRef.current.length === 0) {
           const nextW = soloWave + 1;
           setSoloWave(nextW);
-          setTimeout(() => spawnSoloWave(nextW), 1100);
+          scheduleTimeout(() => spawnSoloWave(nextW), 1100);
         }
         setStatusBanner(`${gadget.name.toUpperCase()} DETONATED`);
       } else {
-        // Flash/smoke freezes drone fire briefly
         dronesRef.current.forEach((d) => {
           d.lastFiredAt = performance.now() + 2800;
         });
         setStatusBanner(`${gadget.name.toUpperCase()} DEPLOYED`);
       }
-      setTimeout(() => setStatusBanner(null), 1600);
+      scheduleTimeout(() => setStatusBanner(null), 1600);
     } else if (socket) {
       socket.send({
         type: 'throw_gadget',
@@ -938,7 +1057,6 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
   return (
     <div className="ar-root">
-      {/* Live Camera Feed or Holo-Grid Fallback */}
       <video
         ref={videoRef}
         playsInline
@@ -948,14 +1066,12 @@ export const ArArena: React.FC<ArArenaProps> = ({
       {!cameraActive && <div className="ar-holo-grid" />}
       <canvas ref={sampleCanvasRef} width={64} height={36} style={{ display: 'none' }} />
 
-      {/* Three.js 3D AR Layer */}
       <div ref={canvasHostRef} className="ar-three-layer" />
 
-      {/* Screen Flashes */}
       {damageFlash && !profile.hideFlashes && <div className="damage-vignette" />}
       {flashBlind && !profile.hideFlashes && <div className="flashbang-overlay">FLASHED!</div>}
 
-      {/* Tag Card Popup (Light Wars AR signature killcam banner) */}
+      {/* Tag Card Popup */}
       {tagCardPopup && (
         <div className="tag-card-overlay" style={{ borderColor: tagCardPopup.accent }}>
           <div className="tag-card-badge" style={{ background: tagCardPopup.accent }}>
@@ -963,14 +1079,14 @@ export const ArArena: React.FC<ArArenaProps> = ({
           </div>
           <h2>{tagCardPopup.title}</h2>
           <p>{tagCardPopup.subtitle}</p>
-          <span className="muted">Blaster: {tagCardPopup.weaponName} • Respawning...</span>
+          <span className="muted">Weapon: {tagCardPopup.weaponName} • Respawning...</span>
         </div>
       )}
 
       {/* Solo Game Over */}
       {soloGameOver && (
-        <div className="tag-card-overlay" style={{ borderColor: '#F43F5E' }}>
-          <div className="tag-card-badge" style={{ background: '#F43F5E' }}>
+        <div className="tag-card-overlay" style={{ borderColor: '#DC2626' }}>
+          <div className="tag-card-badge" style={{ background: '#DC2626' }}>
             SYSTEM OFFLINE
           </div>
           <h2>WAVE {soloWave} COMPLETE</h2>
@@ -979,7 +1095,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
             className="btn-primary"
             onClick={() => onExit({ score: soloScore, kills: soloKills, waveReached: soloWave })}
           >
-            Claim XP & Save to Leaderboard
+            Claim Coins & Save to Leaderboard
           </button>
         </div>
       )}
@@ -996,25 +1112,65 @@ export const ArArena: React.FC<ArArenaProps> = ({
           ) : (
             <>
               <span>ROOM <strong>{room?.code}</strong></span>
-              <span>TIME <strong>{room?.remainingSec ?? 0}s</strong></span>
+              <span>TIME <strong>{remainingSec}s</strong></span>
               <span>K/D <strong>{meInRoom?.kills ?? 0}/{meInRoom?.deaths ?? 0}</strong></span>
             </>
           )}
         </div>
 
-        <button
-          className="hud-exit"
-          onClick={() =>
-            onExit(
-              mode === 'solo'
-                ? { score: soloScore, kills: soloKills, waveReached: soloWave }
-                : undefined
-            )
-          }
-        >
-          <LogOut size={16} /> Exit
-        </button>
+        <div className="row-actions">
+          <button className="hud-exit" onClick={enterFullscreenLandscape} title="Fullscreen / Landscape">
+            <Maximize2 size={15} />
+          </button>
+          <button
+            className="hud-exit"
+            onClick={() =>
+              onExit(
+                mode === 'solo'
+                  ? { score: soloScore, kills: soloKills, waveReached: soloWave }
+                  : undefined
+              )
+            }
+          >
+            <LogOut size={16} /> Exit
+          </button>
+        </div>
       </div>
+
+      {/* Solo Compass Radar Strip showing where drones are */}
+      {mode === 'solo' && droneRadar.blips.length > 0 && (
+        <div className="radar-strip" aria-label="Drone Compass Radar">
+          <span className="radar-label">L</span>
+          <div className="radar-track">
+            <div className="radar-center-tick" />
+            {droneRadar.blips.map((b) => (
+              <span
+                key={b.uid}
+                className={`radar-blip ${b.isBoss ? 'boss' : ''}`}
+                style={{
+                  left: `${50 + b.deltaNorm * 48}%`,
+                  background: b.color,
+                }}
+              />
+            ))}
+          </div>
+          <span className="radar-label">R</span>
+        </div>
+      )}
+
+      {/* Left / Right Off-Screen Drone Alerts */}
+      {mode === 'solo' && droneRadar.leftNearestDist !== null && (
+        <div className="edge-indicator left">
+          <ChevronLeft size={18} />
+          <span>DRONE LEFT ({droneRadar.leftNearestDist.toFixed(1)}m)</span>
+        </div>
+      )}
+      {mode === 'solo' && droneRadar.rightNearestDist !== null && (
+        <div className="edge-indicator right">
+          <span>DRONE RIGHT ({droneRadar.rightNearestDist.toFixed(1)}m)</span>
+          <ChevronRight size={18} />
+        </div>
+      )}
 
       {/* Boss Health Bar */}
       {bossHud && (
@@ -1051,38 +1207,60 @@ export const ArArena: React.FC<ArArenaProps> = ({
         {statusBanner && <div className="guard-alert banner">{statusBanner}</div>}
       </div>
 
-      {/* Center Reticle */}
-      <div className={`reticle ${adsActive ? 'ads' : ''} ${hitMarker !== 'none' ? `hit-${hitMarker}` : ''}`}>
-        <Crosshair size={adsActive ? 28 : 36} />
-      </div>
-
-      {/* Squad Target Selector */}
-      {mode === 'squad' && enemiesInRoom.length > 0 && (
-        <div className="target-strip">
-          {enemiesInRoom.map((enemy) => (
-            <button
-              key={enemy.id}
-              onClick={() => setSelectedTargetId(enemy.id)}
-              className={`target-chip ${selectedTargetId === enemy.id ? 'active' : ''}`}
-            >
-              <span
-                className="swatch"
-                style={{
-                  background: `rgb(${enemy.jerseyRgb.r}, ${enemy.jerseyRgb.g}, ${enemy.jerseyRgb.b})`,
-                }}
-              />
-              <span>{enemy.name}</span>
-              <small>{enemy.alive ? `${enemy.health}HP` : 'TAGGED'}</small>
-            </button>
-          ))}
+      {/* Live Squad Players Roster (Names + Real-Time Health Bars) */}
+      {mode === 'squad' && room && (
+        <div className="squad-live-roster">
+          {room.players.map((p) => {
+            const isMe = p.id === playerId;
+            const isTarget = p.id === selectedTargetId;
+            const pct = Math.round((p.health / Math.max(1, p.maxHealth)) * 100);
+            return (
+              <button
+                key={p.id}
+                disabled={isMe}
+                onClick={() => !isMe && setSelectedTargetId(p.id)}
+                className={`live-player-row ${isTarget ? 'targeted' : ''} ${!p.alive ? 'tagged' : ''}`}
+              >
+                <div className="live-player-head">
+                  <span
+                    className="swatch"
+                    style={{
+                      background: `rgb(${p.jerseyRgb.r}, ${p.jerseyRgb.g}, ${p.jerseyRgb.b})`,
+                    }}
+                  />
+                  <strong>{p.name}{isMe ? ' (YOU)' : ''}</strong>
+                  <span>{p.alive ? `${p.health}/${p.maxHealth}` : 'TAGGED'}</span>
+                </div>
+                <div className="live-hp-track">
+                  <div
+                    className="live-hp-fill"
+                    style={{
+                      width: `${pct}%`,
+                      background: isMe ? '#0284C7' : '#DC2626',
+                    }}
+                  />
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
+
+      {/* Center Reticle + Exact Damage Popup */}
+      <div className={`reticle ${adsActive ? 'ads' : ''} ${hitMarker !== 'none' ? `hit-${hitMarker}` : ''}`}>
+        <Crosshair size={adsActive ? 28 : 36} />
+        {damagePopup && (
+          <div key={damagePopup.key} className="dmg-popup">
+            {damagePopup.text}
+          </div>
+        )}
+      </div>
 
       {/* Bottom Controls */}
       <div className="hud-bottom">
         <div className="vitals-box">
           <div className="vitals-row">
-            <span>SHIELD</span>
+            <span>MY HEALTH</span>
             <strong>{currentHp} / {currentMaxHp}</strong>
           </div>
           <div className="hp-track">
@@ -1114,7 +1292,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
           <button className="hud-btn" onClick={triggerReload} disabled={reloading}>
             <RotateCcw size={18} />
-            <span>COOL</span>
+            <span>RELOAD</span>
           </button>
 
           <button className="hud-fire-btn" onClick={handleFire}>

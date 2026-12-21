@@ -114,7 +114,12 @@ export const SquadLobbyView: React.FC<SquadLobbyViewProps> = ({
             {me?.isHost && (
               <button
                 className="btn-primary"
-                onClick={() => socket.send({ type: 'start_match' })}
+                onClick={() => {
+                  document.documentElement.requestFullscreen?.().catch(() => {});
+                  const orient = screen.orientation as unknown as { lock?: (m: string) => Promise<void> };
+                  orient?.lock?.('landscape').catch(() => {});
+                  socket.send({ type: 'start_match' });
+                }}
               >
                 <Play size={16} /> Start Match
               </button>
