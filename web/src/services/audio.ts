@@ -39,8 +39,45 @@ const ALL_SOUNDS: SoundKey[] = [
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private rawCache = new Map<SoundKey, ArrayBuffer>();
   private buffers = new Map<SoundKey, AudioBuffer>();
-  private loadingStarted = false;
+  private noiseBuffer: AudioBuffer | null = null;
+  private prefetchPromise: Promise<void> | null = null;
+  private decodingPromise: Promise<void> | null = null;
+
+  /**
+   * Downloads raw .ogg files eagerly before the first user gesture so they can be
+   * decoded instantly the moment AudioContext unlocks.
+   */
+  prefetchAll() {
+    if (typeof window === 'undefined') return;
+    if (!this.prefetchPromise) {
+      this.prefetchPromise = Promise.all(
+        ALL_SOUNDS.map(async (key) => {
+          if (this.rawCache.has(key)) return;
+          try {
+            const res = await fetch(`/sounds/${key}.ogg`);
+            if (!res.ok) return;
+            const arr = await res.arrayBuffer();
+            this.rawCache.set(key, arr);
+          } catch {
+            // Allow retry on next unlock if offline
+          }
+        })
+      ).then(() => {
+        if (this.ctx) {
+          void this.decodeAllPending(this.ctx);
+        }
+      });
+    }
+  }
+
+  unlock() {
+    const ctx = this.ensureContext();
+    if (ctx) {
+      void this.decodeAllPending(ctx);
+    }
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -49,39 +86,88 @@ class SoundEngine {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
-        this.ctx = new AudioCtx();
+        this.ctx = new AudioCtx({ latencyHint: 'interactive' });
       }
     }
-    if (this.ctx?.state === 'suspended') {
-      void this.ctx.resume();
+    if (this.ctx && this.ctx.state !== 'running') {
+      void this.ctx.resume().catch(() => {});
     }
-    if (this.ctx && !this.loadingStarted) {
-      this.loadingStarted = true;
-      void this.preloadAll(this.ctx);
+    this.prefetchAll();
+    if (this.ctx && this.rawCache.size > this.buffers.size && !this.decodingPromise) {
+      void this.decodeAllPending(this.ctx);
     }
     return this.ctx;
   }
 
-  private async preloadAll(ctx: AudioContext) {
-    await Promise.all(
-      ALL_SOUNDS.map(async (key) => {
-        try {
-          const res = await fetch(`/sounds/${key}.ogg`);
-          if (!res.ok) return;
-          const arr = await res.arrayBuffer();
-          const decoded = await ctx.decodeAudioData(arr);
-          this.buffers.set(key, decoded);
-        } catch {
-          // Ignore if offline or codec unavailable
-        }
-      })
-    );
+  private async decodeAllPending(ctx: AudioContext) {
+    if (this.decodingPromise) return this.decodingPromise;
+    this.decodingPromise = (async () => {
+      try {
+        await Promise.all(
+          ALL_SOUNDS.map(async (key) => {
+            if (this.buffers.has(key)) return;
+            let raw = this.rawCache.get(key);
+            if (!raw) {
+              try {
+                const res = await fetch(`/sounds/${key}.ogg`);
+                if (!res.ok) return;
+                raw = await res.arrayBuffer();
+                this.rawCache.set(key, raw);
+              } catch {
+                return;
+              }
+            }
+            try {
+              const decoded = await ctx.decodeAudioData(raw.slice(0));
+              this.buffers.set(key, decoded);
+            } catch {
+              // Codec unavailable
+            }
+          })
+        );
+      } finally {
+        this.decodingPromise = null;
+      }
+    })();
+    return this.decodingPromise;
   }
 
-  private playBuffer(key: SoundKey, rate = 1.0, volume = 0.78): boolean {
-    const ctx = this.ensureContext();
-    const buf = this.buffers.get(key);
-    if (!ctx || !buf) return false;
+  private playSynthShotFallback(ctx: AudioContext, suppressed: boolean, rate: number) {
+    const dur = suppressed ? 0.09 : 0.14;
+    if (!this.noiseBuffer) {
+      const len = Math.floor(ctx.sampleRate * 0.16);
+      const nb = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = nb.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.032));
+      }
+      this.noiseBuffer = nb;
+    }
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = suppressed ? 900 : 1400 * rate;
+    filter.Q.value = 0.8;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(suppressed ? 0.35 : 0.55, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+    src.start(now);
+  }
+
+  private schedulePlay(ctx: AudioContext, buf: AudioBuffer, rate: number, volume: number) {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = rate * (0.97 + Math.random() * 0.06);
@@ -89,13 +175,43 @@ class SoundEngine {
     gain.gain.value = volume;
     src.connect(gain);
     gain.connect(ctx.destination);
-    src.start();
-    return true;
+    src.onended = () => {
+      src.disconnect();
+      gain.disconnect();
+    };
+    src.start(ctx.currentTime);
+  }
+
+  private playBuffer(key: SoundKey, rate = 1.0, volume = 0.78, shotFallbackSuppressed?: boolean): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const trigger = () => {
+      const buf = this.buffers.get(key);
+      if (buf) {
+        this.schedulePlay(ctx, buf, rate, volume);
+        return true;
+      }
+      if (shotFallbackSuppressed !== undefined) {
+        this.playSynthShotFallback(ctx, shotFallbackSuppressed, rate);
+        return true;
+      }
+      return false;
+    };
+
+    if (ctx.state !== 'running') {
+      void ctx.resume().then(() => {
+        trigger();
+      }).catch(() => {});
+      return true;
+    }
+
+    return trigger();
   }
 
   /**
    * Plays real recorded ballistic firearm .ogg audio tailored per weapon ID,
-   * category, and suppressor attachment.
+   * category, and suppressor attachment (with instant synth fallback while decoding).
    */
   playShot(
     category: WeaponSpec['category'],
@@ -103,7 +219,6 @@ class SoundEngine {
     weaponId = '',
     suppressed = false
   ) {
-    this.ensureContext();
     let key: SoundKey = 'ak47_shot';
     let rate = 1.0;
 
@@ -126,7 +241,7 @@ class SoundEngine {
       rate = 0.86;
     }
 
-    this.playBuffer(key, rate, 0.82);
+    this.playBuffer(key, rate, 0.82, suppressed);
 
     if (hapticsEnabled && navigator.vibrate) {
       navigator.vibrate(category === 'heavy' || category === 'shotgun' ? 38 : 18);

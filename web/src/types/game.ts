@@ -237,6 +237,7 @@ export interface PlayerProfile {
 
 export type ServerMessage =
   | { type: 'welcome'; player_id: string; room: RoomSnapshot }
+  | { type: 'left_room' }
   | { type: 'room_state'; room: RoomSnapshot }
   | { type: 'match_started'; room: RoomSnapshot }
   | { type: 'shot_fired'; shooter_id: string; weapon_id: string; ammo_remaining: number; seq: number }

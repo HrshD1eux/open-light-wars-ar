@@ -4,7 +4,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { Check, Coins, Crosshair, Lock, RotateCw, Shield, Sparkles, Volume2 } from 'lucide-react';
 import type { AttachmentSlot, GameSpec, PlayerProfile } from '../types/game';
 import { computeEffectiveStats } from '../services/spec';
-import { buildModularWeapon } from '../three/weaponBuilder';
+import { buildModularWeapon, isWeaponGlbCached, preloadWeaponModels, type BuiltWeapon } from '../three/weaponBuilder';
 import { soundEngine } from '../services/audio';
 import { getWeaponCoinCost } from '../services/profile';
 
@@ -22,11 +22,16 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
   onUpdateProfile,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const weaponSlotRef = useRef<THREE.Group | null>(null);
+  const ringMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
+  const autoSpinRef = useRef(true);
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>('all');
   const [activeSlot, setActiveSlot] = useState<AttachmentSlot>('optic');
   const [inspectedWeaponId, setInspectedWeaponId] = useState(profile.selectedWeaponId);
   const [autoSpin, setAutoSpin] = useState(true);
+  autoSpinRef.current = autoSpin;
   const [evenPreview, setEvenPreview] = useState(false);
+  const [modelLoading, setModelLoading] = useState(() => !isWeaponGlbCached(profile.selectedWeaponId));
 
   const inspectedWeapon = useMemo(
     () => spec.weapons.find((w) => w.id === inspectedWeaponId) || spec.weapons[0],
@@ -81,7 +86,12 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
     [spec.attachments, activeSlot]
   );
 
-  // 3D Interactive Preview (works for BOTH locked and unlocked weapons!)
+  // Preload remaining firearm .glbs quietly in background once Gunsmith opens
+  useEffect(() => {
+    preloadWeaponModels([profile.selectedWeaponId, ...spec.weapons.map((w) => w.id)]);
+  }, [profile.selectedWeaponId, spec.weapons]);
+
+  // Persistent 3D WebGL stage (created ONCE on mount so switching weapons/attachments is instant)
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -96,59 +106,51 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
     camera.position.set(0.42, 0.22, 0.65);
     camera.lookAt(0, 0, -0.05);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.4;
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envTarget.texture;
 
-    const ambient = new THREE.HemisphereLight(0xffffff, 0x94a3b8, 1.1);
+    const ambient = new THREE.HemisphereLight(0xffffff, 0x94a3b8, 1.15);
     scene.add(ambient);
-    const key = new THREE.DirectionalLight(0xffffff, 2.8);
+    const key = new THREE.DirectionalLight(0xffffff, 2.6);
     key.position.set(1.8, 3.2, 2.4);
-    key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
     scene.add(key);
     const rim = new THREE.DirectionalLight(0x0284c7, 1.1);
     rim.position.set(-2.2, 0.8, -2.0);
     scene.add(rim);
 
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(0.4, 48),
-      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.75, metalness: 0.1 })
-    );
+    const floorGeo = new THREE.CircleGeometry(0.4, 48);
+    const floorMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.75, metalness: 0.1 });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -0.22;
-    floor.receiveShadow = true;
     scene.add(floor);
 
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.39, 0.405, 48),
-      new THREE.MeshBasicMaterial({
-        color: new THREE.Color(inspectedWeapon.accent),
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.7,
-      })
-    );
+    const ringGeo = new THREE.RingGeometry(0.39, 0.405, 48);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#38BDF8'),
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.7,
+    });
+    ringMatRef.current = ringMat;
+    const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.rotation.x = Math.PI / 2;
     ring.position.y = -0.219;
     scene.add(ring);
 
-    const built = buildModularWeapon(
-      inspectedWeapon,
-      evenPreview ? [] : equippedAttachmentIds,
-      selectedSkin
-    );
-    built.root.rotation.y = Math.PI / 4;
-    scene.add(built.root);
+    const weaponSlot = new THREE.Group();
+    weaponSlot.rotation.y = Math.PI / 4;
+    scene.add(weaponSlot);
+    weaponSlotRef.current = weaponSlot;
 
     let dragging = false;
     let lastX = 0;
@@ -165,8 +167,8 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
       const dy = e.clientY - lastY;
       lastX = e.clientX;
       lastY = e.clientY;
-      built.root.rotation.y += dx * 0.012;
-      built.root.rotation.x = Math.max(-0.5, Math.min(0.5, built.root.rotation.x + dy * 0.008));
+      weaponSlot.rotation.y += dx * 0.012;
+      weaponSlot.rotation.x = Math.max(-0.5, Math.min(0.5, weaponSlot.rotation.x + dy * 0.008));
     };
     const onUp = () => {
       dragging = false;
@@ -180,8 +182,8 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
     let raf = 0;
     const animate = () => {
       raf = requestAnimationFrame(animate);
-      if (autoSpin && !dragging) {
-        built.root.rotation.y += 0.006;
+      if (autoSpinRef.current && !dragging) {
+        weaponSlot.rotation.y += 0.006;
       }
       renderer.render(scene, camera);
     };
@@ -201,10 +203,45 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('resize', onResize);
+      weaponSlotRef.current = null;
+      ringMatRef.current = null;
+      floorGeo.dispose();
+      floorMat.dispose();
+      ringGeo.dispose();
+      ringMat.dispose();
+      envTarget.dispose();
       pmrem.dispose();
       renderer.dispose();
     };
-  }, [inspectedWeapon, selectedSkin, equippedAttachmentIds, autoSpin, evenPreview]);
+  }, []);
+
+  // Swap only the firearm mesh when changing weapon, skin, or attachments
+  useEffect(() => {
+    const slot = weaponSlotRef.current;
+    if (!slot) return;
+
+    if (ringMatRef.current) {
+      ringMatRef.current.color.set(inspectedWeapon.accent);
+    }
+
+    const cached = isWeaponGlbCached(inspectedWeapon.id);
+    setModelLoading(!cached);
+
+    let built: BuiltWeapon | null = buildModularWeapon(
+      inspectedWeapon,
+      evenPreview ? [] : equippedAttachmentIds,
+      selectedSkin,
+      () => setModelLoading(false)
+    );
+    slot.clear();
+    slot.add(built.root);
+
+    return () => {
+      built?.cancel();
+      built = null;
+      slot.clear();
+    };
+  }, [inspectedWeapon, selectedSkin, equippedAttachmentIds, evenPreview]);
 
   const toggleAttachment = (slot: AttachmentSlot, attId: string) => {
     const current = profile.selectedAttachments[slot];
@@ -297,6 +334,9 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
 
         <div className="stage-wrap">
           <div ref={mountRef} className="three-stage" />
+          {modelLoading && (
+            <div className="stage-loading-pill">Loading 3D weapon model...</div>
+          )}
           {!isUnlocked && (
             <div className="stage-lock-pill">
               <Lock size={13} /> Previewing Locked Gun — Earn Coins by playing to unlock ({profile.coins}/{coinCost} Coins)

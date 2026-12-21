@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { SkinSpec, WeaponSpec } from '../types/game';
 import { getBrushedMetalBump, getHoloReticleTexture, getMuzzleFlashTexture } from './pbrTextures';
 
@@ -10,10 +11,15 @@ export interface BuiltWeapon {
   muzzleFlash: THREE.Sprite;
   energyMaterial: THREE.MeshStandardMaterial;
   laserBeam: THREE.Mesh | null;
+  cancel: () => void;
 }
 
 const gltfLoader = new GLTFLoader();
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 const glbCache = new Map<string, THREE.Group>();
+const glbPromiseCache = new Map<string, Promise<THREE.Group | null>>();
+let sharedMetalMat: THREE.MeshStandardMaterial | null = null;
+let preloadStarted = false;
 
 interface WeaponGlbEntry {
   file: string;
@@ -50,17 +56,76 @@ const WEAPON_GLB_MAP: Record<string, WeaponGlbEntry> = {
   heavy_havoc: { file: 'zz_rpg.glb', targetLen: 0.92 },
 };
 
-async function loadCachedGlb(url: string): Promise<THREE.Group | null> {
+async function ensureGlbLoaded(url: string): Promise<THREE.Group | null> {
   if (glbCache.has(url)) {
-    return glbCache.get(url)!.clone(true);
+    return glbCache.get(url)!;
   }
-  try {
-    const gltf = await gltfLoader.loadAsync(url);
-    glbCache.set(url, gltf.scene);
-    return gltf.scene.clone(true);
-  } catch {
-    return null;
+  const existing = glbPromiseCache.get(url);
+  if (existing) {
+    return existing;
   }
+  const pending = gltfLoader
+    .loadAsync(url)
+    .then((gltf) => {
+      glbCache.set(url, gltf.scene);
+      return gltf.scene;
+    })
+    .catch(() => null)
+    .finally(() => {
+      glbPromiseCache.delete(url);
+    });
+  glbPromiseCache.set(url, pending);
+  return pending;
+}
+
+async function loadCachedGlb(url: string): Promise<THREE.Group | null> {
+  const base = await ensureGlbLoaded(url);
+  return base ? base.clone(true) : null;
+}
+
+export function isWeaponGlbCached(weaponId: string): boolean {
+  const entry = WEAPON_GLB_MAP[weaponId] || { file: 'zz_m4.glb', targetLen: 0.74 };
+  return glbCache.has(`/models/weapons/${entry.file}`);
+}
+
+/**
+ * Gently preloads unique weapon .glb files in small batches so Gunsmith inspection
+ * switches instantly without flooding mobile bandwidth.
+ */
+export function preloadWeaponModels(priorityWeaponIds: string[] = []): void {
+  if (typeof window === 'undefined' || preloadStarted) return;
+  preloadStarted = true;
+  const files: string[] = [];
+  const seen = new Set<string>();
+  const addId = (id: string) => {
+    const file = (WEAPON_GLB_MAP[id] || { file: 'zz_m4.glb' }).file;
+    if (!seen.has(file)) {
+      seen.add(file);
+      files.push(`/models/weapons/${file}`);
+    }
+  };
+  priorityWeaponIds.forEach(addId);
+  Object.keys(WEAPON_GLB_MAP).forEach(addId);
+
+  void (async () => {
+    for (let i = 0; i < files.length; i += 3) {
+      await Promise.all(files.slice(i, i + 3).map((u) => ensureGlbLoaded(u)));
+    }
+  })();
+}
+
+function getSharedMetalMaterial(): THREE.MeshStandardMaterial {
+  if (!sharedMetalMat) {
+    sharedMetalMat = new THREE.MeshStandardMaterial({
+      color: 0x161b24,
+      metalness: 0.85,
+      roughness: 0.32,
+      bumpMap: getBrushedMetalBump(),
+      bumpScale: 0.002,
+      envMapIntensity: 1.4,
+    });
+  }
+  return sharedMetalMat;
 }
 
 function normalizePbrWeapon(
@@ -90,8 +155,6 @@ function normalizePbrWeapon(
   scene.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const mesh = obj as THREE.Mesh;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       const updated = mats.map((m) => {
         const cloned = m.clone() as THREE.MeshStandardMaterial;
@@ -117,7 +180,8 @@ function normalizePbrWeapon(
 export function buildModularWeapon(
   weapon: WeaponSpec,
   attachmentIds: string[],
-  skin: SkinSpec
+  skin: SkinSpec,
+  onReady?: () => void
 ): BuiltWeapon {
   const root = new THREE.Group();
   root.name = `weapon_${weapon.id}`;
@@ -134,14 +198,7 @@ export function buildModularWeapon(
     roughness: 0.15,
   });
 
-  const metalMat = new THREE.MeshStandardMaterial({
-    color: 0x161b24,
-    metalness: 0.85,
-    roughness: 0.32,
-    bumpMap: getBrushedMetalBump(),
-    bumpScale: 0.002,
-    envMapIntensity: 1.4,
-  });
+  const metalMat = getSharedMetalMaterial();
 
   const muzzleAnchor = new THREE.Object3D();
   muzzleAnchor.position.set(0, 0.02, -0.36);
@@ -175,10 +232,11 @@ export function buildModularWeapon(
   }
 
   const entry = WEAPON_GLB_MAP[weapon.id] || { file: 'zz_m4.glb', targetLen: 0.74 };
+  let isCancelled = false;
 
   void (async () => {
     const gunScene = await loadCachedGlb(`/models/weapons/${entry.file}`);
-    if (!gunScene) return;
+    if (!gunScene || isCancelled) return;
 
     const { muzzleZ, topY, bottomY } = normalizePbrWeapon(gunScene, entry.targetLen, skin);
     modelHolder.clear();
@@ -254,7 +312,18 @@ export function buildModularWeapon(
 
     muzzleAnchor.position.set(0, 0.02, effectiveMuzzleZ);
     muzzleFlash.position.set(0, 0.02, effectiveMuzzleZ - 0.04);
+    onReady?.();
   })();
 
-  return { root, modelHolder, muzzleAnchor, muzzleFlash, energyMaterial: energyMat, laserBeam };
+  return {
+    root,
+    modelHolder,
+    muzzleAnchor,
+    muzzleFlash,
+    energyMaterial: energyMat,
+    laserBeam,
+    cancel: () => {
+      isCancelled = true;
+    },
+  };
 }

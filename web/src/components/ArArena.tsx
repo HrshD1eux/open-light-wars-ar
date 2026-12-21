@@ -27,7 +27,7 @@ import type {
   SoloDroneSpec,
 } from '../types/game';
 import { computeEffectiveStats } from '../services/spec';
-import { buildModularWeapon } from '../three/weaponBuilder';
+import { buildModularWeapon, preloadWeaponModels } from '../three/weaponBuilder';
 import { buildDroneMesh } from '../three/droneBuilder';
 import { soundEngine } from '../services/audio';
 import { SquadSocketClient } from '../services/network';
@@ -623,8 +623,12 @@ export const ArArena: React.FC<ArArenaProps> = ({
     );
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(host.clientWidth, host.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.3;
@@ -632,13 +636,15 @@ export const ArArena: React.FC<ArArenaProps> = ({
     host.appendChild(renderer.domElement);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envTarget.texture;
 
     scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.0));
     const dirLight = new THREE.DirectionalLight(0xffffff, 2.5);
     dirLight.position.set(1, 3, 2);
     scene.add(dirLight);
 
+    preloadWeaponModels([weaponSpec.id]);
     const built = buildModularWeapon(weaponSpec, attachmentIds, skinSpec);
     built.root.scale.setScalar(0.58);
     built.root.position.set(0.18, -0.17, -0.36);
@@ -737,7 +743,10 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
       for (let i = tracersRef.current.length - 1; i >= 0; i--) {
         if (now >= tracersRef.current[i].expiresAt) {
-          scene.remove(tracersRef.current[i].mesh);
+          const tracer = tracersRef.current[i].mesh;
+          scene.remove(tracer);
+          tracer.geometry.dispose();
+          (tracer.material as THREE.Material).dispose();
           tracersRef.current.splice(i, 1);
         }
       }
@@ -808,7 +817,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
           }
         }
 
-        if (now - lastRadarSync > 90) {
+        if (now - lastRadarSync > 140) {
           lastRadarSync = now;
           setDroneRadar({
             leftNearestDist: leftDist,
@@ -838,6 +847,8 @@ export const ArArena: React.FC<ArArenaProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('resize', onResize);
+      built.cancel();
+      envTarget.dispose();
       pmrem.dispose();
       renderer.dispose();
     };
@@ -1415,7 +1426,15 @@ export const ArArena: React.FC<ArArenaProps> = ({
             <span>RELOAD</span>
           </button>
 
-          <button className="hud-fire-btn" onClick={handleFire}>
+          <button
+            className="hud-fire-btn"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              soundEngine.unlock();
+              handleFire();
+            }}
+          >
             <Flame size={22} />
             <span>FIRE</span>
           </button>

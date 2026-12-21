@@ -565,6 +565,7 @@ export class SquadHubDO implements DurableObject {
 
     if (type === 'leave_room') {
       this.leaveCurrentRoom(ws);
+      this.sendTo(playerId, { type: 'left_room' });
       return;
     }
 

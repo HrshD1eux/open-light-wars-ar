@@ -20,6 +20,7 @@ import type {
 } from './types/game';
 import { BUNDLED_SPEC } from './services/spec';
 import { loadProfile, saveProfile, xpToTier } from './services/profile';
+import { soundEngine } from './services/audio';
 import {
   checkServerHealth,
   fetchLeaderboard,
@@ -84,6 +85,10 @@ export const App: React.FC = () => {
           setPlayerId(msg.player_id);
           setRoom(msg.room);
           setPodium(null);
+        } else if (msg.type === 'left_room') {
+          setRoom(null);
+          setPodium(null);
+          setArenaMode(null);
         } else if (msg.type === 'room_state') {
           setRoom(msg.room);
         } else if (msg.type === 'match_started') {
@@ -211,6 +216,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     void refreshServerState();
   }, [refreshServerState]);
+
+  useEffect(() => {
+    soundEngine.prefetchAll();
+    const unlock = () => soundEngine.unlock();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    return () => window.removeEventListener('pointerdown', unlock);
+  }, []);
 
   const connectSocket = useCallback(() => {
     socketRef.current?.connect(profile.serverBaseUrl);
@@ -351,6 +363,13 @@ export const App: React.FC = () => {
               socket={socketRef.current}
               onRefreshRooms={refreshServerState}
               onConnectWs={connectSocket}
+              onLeaveRoom={() => {
+                socketRef.current?.send({ type: 'leave_room' });
+                setRoom(null);
+                setPodium(null);
+                setArenaMode(null);
+                void refreshServerState();
+              }}
               onClearPodium={() => {
                 setPodium(null);
                 setRoom(null);

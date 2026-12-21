@@ -286,6 +286,21 @@ button, input {
   touch-action: none;
 }
 
+.stage-loading-pill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #cbd5e1;
+  color: #0284c7;
+  font-size: 0.76rem;
+  font-weight: 700;
+  pointer-events: none;
+}
+
 .stage-lock-pill {
   position: absolute;
   bottom: 10px;
@@ -951,6 +966,8 @@ input[type='text'], input[type='url'] {
   background: radial-gradient(circle at top, #ef4444, #b91c1c);
   border: 2px solid #fecaca;
   color: #fff;
+  touch-action: manipulation;
+  user-select: none;
 }
 
 .damage-vignette {

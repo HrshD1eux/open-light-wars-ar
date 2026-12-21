@@ -19,6 +19,7 @@ interface SquadLobbyViewProps {
   socket: SquadSocketClient;
   onRefreshRooms: () => void;
   onConnectWs: () => void;
+  onLeaveRoom: () => void;
   onClearPodium: () => void;
 }
 
@@ -32,6 +33,7 @@ export const SquadLobbyView: React.FC<SquadLobbyViewProps> = ({
   socket,
   onRefreshRooms,
   onConnectWs,
+  onLeaveRoom,
   onClearPodium,
 }) => {
   const [joinCode, setJoinCode] = useState('');
@@ -126,7 +128,7 @@ export const SquadLobbyView: React.FC<SquadLobbyViewProps> = ({
             )}
             <button
               className="btn-secondary"
-              onClick={() => socket.send({ type: 'leave_room' })}
+              onClick={onLeaveRoom}
             >
               Leave Squad
             </button>
