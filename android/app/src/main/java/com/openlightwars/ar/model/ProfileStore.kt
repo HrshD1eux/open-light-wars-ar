@@ -19,7 +19,7 @@ fun getWeaponCoinCost(weapon: WeaponSpec): Int {
 @Serializable
 data class PlayerProfile(
     val playerName: String = "Striker-01",
-    val serverUrl: String = "http://10.0.2.2:8080",
+    val serverUrl: String = "https://play.openlightwars.workers.dev",
     val xp: Int = 0,
     val coins: Int = 0,
     val selectedWeaponId: String = "rifle_vanguard",

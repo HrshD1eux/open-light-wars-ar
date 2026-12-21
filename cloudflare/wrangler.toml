@@ -1,4 +1,4 @@
-name = "openlightwars-ar-server"
+name = "play"
 main = "src/index.ts"
 compatibility_date = "2025-04-01"
 

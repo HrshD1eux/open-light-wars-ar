@@ -56,15 +56,16 @@ cd android
 # Output APK: android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 3. Free Cloud Hosting Without a Credit Card (Cloudflare Workers + Pages)
-- **Server (`cloudflare/`):** Zero cold starts, native WebSockets + Durable Objects + persistent leaderboard on Cloudflare's free tier (no credit card required):
+### 3. Free Cloud Hosting Without a Credit Card (Cloudflare Workers + Durable Objects)
+- **Live URL:** `https://play.openlightwars.workers.dev`
+- **Server + Web PWA (`cloudflare/`):** Zero cold starts, native WebSockets + Durable Objects + persistent leaderboard on Cloudflare's free tier (no credit card required):
   ```bash
-  cd cloudflare
+  cd web && npm run build
+  cd ..\cloudflare
   npm install
   npx wrangler login
   npx wrangler deploy
   ```
-- **Web PWA (`web/`):** Build `npm run build` and deploy `web/dist` to **Cloudflare Pages** or **GitHub Pages** with `VITE_SERVER_URL=https://<your-worker>.workers.dev` (or paste it in the in-app **Settings** tab).
 
 ## License
 MIT
