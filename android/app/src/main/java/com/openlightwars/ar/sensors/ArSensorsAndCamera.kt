@@ -5,6 +5,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
+import android.view.Surface
+import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -21,11 +24,12 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 class SensorGuardManager(
-    context: Context,
+    private val context: Context,
     private val speedLockThreshold: Float,
     private val onImuUpdate: (yawRad: Float, pitchRad: Float, speedLocked: Boolean) -> Unit,
 ) : SensorEventListener {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
     private val accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
 
@@ -34,6 +38,15 @@ class SensorGuardManager(
     private var pitch = 0f
     private var estSpeed = 0f
     private var lastAccelNs = 0L
+
+    private fun currentDisplayRotation(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
+        }
+    }
 
     fun start() {
         rotationSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
@@ -48,12 +61,26 @@ class SensorGuardManager(
         when (event.sensor.type) {
             Sensor.TYPE_ROTATION_VECTOR -> {
                 val rotMatrix = FloatArray(9)
+                val remapped = FloatArray(9)
                 val orientation = FloatArray(3)
                 SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
-                SensorManager.getOrientation(rotMatrix, orientation)
+
+                // Remap axes so optical rear-camera (-Z) is always forward regardless of portrait/landscape
+                val axisX = when (currentDisplayRotation()) {
+                    Surface.ROTATION_90 -> SensorManager.AXIS_MINUS_Y
+                    Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X
+                    Surface.ROTATION_270 -> SensorManager.AXIS_Y
+                    else -> SensorManager.AXIS_X
+                }
+                SensorManager.remapCoordinateSystem(rotMatrix, axisX, SensorManager.AXIS_MINUS_Z, remapped)
+                SensorManager.getOrientation(remapped, orientation)
+
                 if (baseYaw == null) baseYaw = orientation[0]
-                yaw = -(orientation[0] - (baseYaw ?: 0f))
-                pitch = (-orientation[1] - 0.35f).coerceIn(-1.0f, 1.0f)
+                var dYaw = orientation[0] - (baseYaw ?: 0f)
+                while (dYaw > Math.PI) dYaw -= (Math.PI * 2.0).toFloat()
+                while (dYaw < -Math.PI) dYaw += (Math.PI * 2.0).toFloat()
+                yaw = dYaw
+                pitch = (-orientation[1]).coerceIn(-1.2f, 1.2f)
                 onImuUpdate(yaw, pitch, estSpeed > speedLockThreshold)
             }
             Sensor.TYPE_LINEAR_ACCELERATION -> {

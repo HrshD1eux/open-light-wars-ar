@@ -3,8 +3,10 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   AlertTriangle,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Crosshair,
   Flame,
   LogOut,
@@ -64,14 +66,21 @@ interface ActiveDrone {
 interface DroneRadarState {
   leftNearestDist: number | null;
   rightNearestDist: number | null;
+  upNearestDist: number | null;
+  downNearestDist: number | null;
   blips: Array<{ uid: string; deltaNorm: number; color: string; isBoss: boolean }>;
 }
 
-function normalizeAngle(rad: number): number {
-  let a = rad;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
+function getCameraAimBasis(camera: THREE.PerspectiveCamera | null): {
+  yaw: number;
+  pitchRatio: number;
+} {
+  if (!camera) return { yaw: 0, pitchRatio: 0 };
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  const horiz = Math.hypot(fwd.x, fwd.z);
+  const yaw = horiz > 0.05 ? Math.atan2(fwd.x, -fwd.z) : 0;
+  const pitchRatio = THREE.MathUtils.clamp(fwd.y / Math.max(0.25, horiz), -1.2, 1.2);
+  return { yaw, pitchRatio };
 }
 
 export const ArArena: React.FC<ArArenaProps> = ({
@@ -112,6 +121,8 @@ export const ArArena: React.FC<ArArenaProps> = ({
   const [droneRadar, setDroneRadar] = useState<DroneRadarState>({
     leftNearestDist: null,
     rightNearestDist: null,
+    upNearestDist: null,
+    downNearestDist: null,
     blips: [],
   });
 
@@ -171,6 +182,9 @@ export const ArArena: React.FC<ArArenaProps> = ({
   // Mutable refs for 60fps loop
   const yawRef = useRef(0);
   const pitchRef = useRef(0);
+  const gyroQuatRef = useRef(new THREE.Quaternion());
+  const hasGyroRef = useRef(false);
+  const needsRecenterRef = useRef(true);
   const recoilRef = useRef(0);
   const seqRef = useRef(1);
   const lastShotAtRef = useRef(0);
@@ -208,17 +222,47 @@ export const ArArena: React.FC<ArArenaProps> = ({
     };
   }, []);
 
+  const recenterDrones = useCallback(() => {
+    const cam = cameraRef.current;
+    if (!cam || dronesRef.current.length === 0) return;
+    cam.updateMatrixWorld();
+    const { yaw, pitchRatio } = getCameraAimBasis(cam);
+    const count = dronesRef.current.length;
+    dronesRef.current.forEach((d, i) => {
+      const spread = count === 1 ? 0 : ((i / (count - 1)) - 0.5) * 0.72;
+      d.angle = yaw + spread;
+      d.elevation = THREE.MathUtils.clamp(
+        pitchRatio * d.distance + (d.isBoss ? 0.12 : ((i % 3) - 1) * 0.2),
+        -3.2,
+        3.6
+      );
+      d.mesh.position.set(
+        Math.sin(d.angle) * d.distance,
+        d.elevation,
+        -Math.cos(d.angle) * d.distance
+      );
+    });
+  }, []);
+
   // Auto-enter fullscreen + landscape orientation on arena launch, restore on exit
   const enterFullscreenLandscape = useCallback(() => {
     const el = document.documentElement;
     el.requestFullscreen?.().catch(() => {});
     const orient = screen.orientation as unknown as { lock?: (m: string) => Promise<void> };
     orient?.lock?.('landscape').catch(() => {});
+    needsRecenterRef.current = true;
   }, []);
 
   useEffect(() => {
     enterFullscreenLandscape();
+    const onOrientChange = () => {
+      needsRecenterRef.current = true;
+    };
+    window.addEventListener('orientationchange', onOrientChange);
+    screen.orientation?.addEventListener?.('change', onOrientChange);
     return () => {
+      window.removeEventListener('orientationchange', onOrientChange);
+      screen.orientation?.removeEventListener?.('change', onOrientChange);
       const orient = screen.orientation as unknown as { unlock?: () => void };
       orient?.unlock?.();
       if (document.fullscreenElement) {
@@ -402,22 +446,39 @@ export const ArArena: React.FC<ArArenaProps> = ({
     };
   }, [spec.rules.safety.lowLightLumaThreshold]);
 
-  // IMU DeviceOrientation + Speed Lock Guard
+  // IMU DeviceOrientation (Three.js screen-orientation-aware quaternion) + Speed Lock Guard
   useEffect(() => {
-    let baseAlpha: number | null = null;
+    const zee = new THREE.Vector3(0, 0, 1);
+    const euler = new THREE.Euler();
+    const q0 = new THREE.Quaternion();
+    const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
     let speedEst = 0;
     let lastAccelTs = performance.now();
 
     const onOrientation = (ev: DeviceOrientationEvent) => {
-      if (ev.alpha == null || ev.beta == null) return;
-      if (baseAlpha === null) baseAlpha = ev.alpha;
-      const dAlpha = ((ev.alpha - baseAlpha + 540) % 360) - 180;
-      yawRef.current = THREE.MathUtils.degToRad(dAlpha);
-      pitchRef.current = THREE.MathUtils.clamp(
-        THREE.MathUtils.degToRad(ev.beta - 75),
-        -1.0,
-        1.0
-      );
+      if (ev.alpha == null || ev.beta == null || ev.gamma == null) return;
+      if (ev.alpha === 0 && ev.beta === 0 && ev.gamma === 0) return;
+
+      const alpha = THREE.MathUtils.degToRad(ev.alpha);
+      const beta = THREE.MathUtils.degToRad(ev.beta);
+      const gamma = THREE.MathUtils.degToRad(ev.gamma);
+      const screenAngle =
+        screen.orientation?.angle ??
+        (window as unknown as { orientation?: number }).orientation ??
+        0;
+      const orient = THREE.MathUtils.degToRad(screenAngle);
+
+      // Standard W3C/Three.js DeviceOrientation quaternion adjusted for screen orientation
+      euler.set(beta, alpha, -gamma, 'YXZ');
+      gyroQuatRef.current
+        .setFromEuler(euler)
+        .multiply(q1)
+        .multiply(q0.setFromAxisAngle(zee, -orient));
+
+      if (!hasGyroRef.current) {
+        hasGyroRef.current = true;
+        needsRecenterRef.current = true;
+      }
     };
 
     const onMotion = (ev: DeviceMotionEvent) => {
@@ -462,9 +523,11 @@ export const ArArena: React.FC<ArArenaProps> = ({
         mesh.traverse((obj) => {
           obj.userData.droneUid = uid;
         });
-        const angle = yawRef.current + (Math.random() - 0.5) * 0.6;
-        const distance = 4.4;
-        mesh.position.set(Math.sin(angle) * distance, 0.25, -Math.cos(angle) * distance);
+        const { yaw, pitchRatio } = getCameraAimBasis(cameraRef.current);
+        const angle = yaw + (Math.random() - 0.5) * 0.35;
+        const distance = 4.2;
+        const elevation = THREE.MathUtils.clamp(pitchRatio * distance + 0.12, -3.2, 3.6);
+        mesh.position.set(Math.sin(angle) * distance, elevation, -Math.cos(angle) * distance);
         scene.add(mesh);
 
         dronesRef.current.push({
@@ -507,10 +570,15 @@ export const ArArena: React.FC<ArArenaProps> = ({
           obj.userData.droneUid = uid;
         });
         // Spawn across a clear, accessible forward arc around current facing direction
+        const { yaw, pitchRatio } = getCameraAimBasis(cameraRef.current);
         const angle =
-          yawRef.current + ((i / Math.max(1, count - 1)) - 0.5) * 1.3 + (Math.random() - 0.5) * 0.2;
-        const distance = 3.2 + Math.random() * 1.6;
-        const elevation = (Math.random() - 0.4) * 0.55;
+          yaw + ((i / Math.max(1, count - 1)) - 0.5) * 0.72 + (Math.random() - 0.5) * 0.12;
+        const distance = 3.2 + Math.random() * 1.4;
+        const elevation = THREE.MathUtils.clamp(
+          pitchRatio * distance + (Math.random() - 0.45) * 0.45,
+          -3.2,
+          3.6
+        );
         mesh.position.set(Math.sin(angle) * distance, elevation, -Math.cos(angle) * distance);
         scene.add(mesh);
 
@@ -614,14 +682,25 @@ export const ArArena: React.FC<ArArenaProps> = ({
     let lastTime = performance.now();
     let lastRadarSync = 0;
 
+    const tmpLocal = new THREE.Vector3();
     const animate = (now: number) => {
       raf = requestAnimationFrame(animate);
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
 
-      camera.rotation.order = 'YXZ';
-      camera.rotation.y = yawRef.current;
-      camera.rotation.x = pitchRef.current;
+      if (hasGyroRef.current) {
+        camera.quaternion.copy(gyroQuatRef.current);
+      } else {
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = yawRef.current;
+        camera.rotation.x = pitchRef.current;
+      }
+      camera.updateMatrixWorld();
+
+      if (needsRecenterRef.current && dronesRef.current.length > 0) {
+        needsRecenterRef.current = false;
+        recenterDrones();
+      }
 
       const targetFov = adsActiveRef.current ? 68 / adsZoomRef.current : 68;
       if (Math.abs(camera.fov - targetFov) > 0.2) {
@@ -665,37 +744,52 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
       // Update Solo drones (hover steadily when inside crosshair, gentle drift otherwise)
       if (mode === 'solo' && soloHpRef.current > 0) {
-        const cameraForwardYaw = -yawRef.current;
         let leftDist: number | null = null;
         let rightDist: number | null = null;
+        let upDist: number | null = null;
+        let downDist: number | null = null;
         const blips: DroneRadarState['blips'] = [];
 
         for (const d of dronesRef.current) {
-          const deltaYaw = normalizeAngle(d.angle - cameraForwardYaw);
-          // Freeze lateral drift when aimed near the drone so shots land fairly
-          if (Math.abs(deltaYaw) > 0.32) {
-            d.angle += Math.sin(now * 0.0005 + d.bobPhase) * d.speed * 0.055 * dt;
-          }
-          const bobY = Math.sin(now * 0.002 + d.bobPhase) * 0.10;
+          const bobY = Math.sin(now * 0.002 + d.bobPhase) * 0.1;
           d.mesh.position.set(
             Math.sin(d.angle) * d.distance,
             d.elevation + bobY,
             -Math.cos(d.angle) * d.distance
           );
+          tmpLocal.copy(d.mesh.position).applyMatrix4(camera.matrixWorldInverse);
+          const relYaw = Math.atan2(tmpLocal.x, -tmpLocal.z);
+          const relPitch = Math.atan2(tmpLocal.y, Math.hypot(tmpLocal.x, tmpLocal.z));
+          const aimDist = Math.hypot(relYaw, relPitch);
+
+          // Freeze lateral drift when aimed near the drone so shots land fairly
+          if (aimDist > 0.35) {
+            d.angle += Math.sin(now * 0.0005 + d.bobPhase) * d.speed * 0.055 * dt;
+            d.mesh.position.set(
+              Math.sin(d.angle) * d.distance,
+              d.elevation + bobY,
+              -Math.cos(d.angle) * d.distance
+            );
+          }
           d.mesh.lookAt(0, 0, 0);
           const ring = d.mesh.getObjectByName('gyro_ring');
           if (ring) ring.rotation.z += dt * 2.5;
           const halo = d.mesh.getObjectByName('boss_halo');
           if (halo) halo.rotation.x += dt * 1.4;
 
-          if (deltaYaw < -0.45 && (leftDist === null || d.distance < leftDist)) {
+          if (relYaw < -0.42 && (leftDist === null || d.distance < leftDist)) {
             leftDist = d.distance;
-          } else if (deltaYaw > 0.45 && (rightDist === null || d.distance < rightDist)) {
+          } else if (relYaw > 0.42 && (rightDist === null || d.distance < rightDist)) {
             rightDist = d.distance;
+          }
+          if (relPitch > 0.36 && (upDist === null || d.distance < upDist)) {
+            upDist = d.distance;
+          } else if (relPitch < -0.36 && (downDist === null || d.distance < downDist)) {
+            downDist = d.distance;
           }
           blips.push({
             uid: d.uid,
-            deltaNorm: THREE.MathUtils.clamp(deltaYaw / Math.PI, -1, 1),
+            deltaNorm: THREE.MathUtils.clamp(relYaw / Math.PI, -1, 1),
             color: d.color,
             isBoss: d.isBoss,
           });
@@ -719,6 +813,8 @@ export const ArArena: React.FC<ArArenaProps> = ({
           setDroneRadar({
             leftNearestDist: leftDist,
             rightNearestDist: rightDist,
+            upNearestDist: upDist,
+            downNearestDist: downDist,
             blips,
           });
         }
@@ -912,13 +1008,13 @@ export const ArArena: React.FC<ArArenaProps> = ({
           droneIdx = hitUid ? dronesRef.current.findIndex((d) => d.uid === hitUid) : -1;
         }
 
-        // Forgiving angular cone fallback if aimed closely at drone
+        // Forgiving angular cone fallback in camera space if aimed closely at drone
         if (droneIdx === -1) {
-          const cameraForwardYaw = -yawRef.current;
+          camera.updateMatrixWorld();
+          const localPos = new THREE.Vector3();
           droneIdx = dronesRef.current.findIndex((d) => {
-            const dy = Math.abs(normalizeAngle(d.angle - cameraForwardYaw));
-            const dp = Math.abs(Math.atan2(d.elevation, d.distance) - pitchRef.current);
-            return dy < 0.24 && dp < 0.26;
+            localPos.copy(d.mesh.position).applyMatrix4(camera.matrixWorldInverse);
+            return localPos.z < -0.5 && Math.hypot(localPos.x, localPos.y) / -localPos.z < 0.28;
           });
           if (droneIdx !== -1) {
             endPos.copy(dronesRef.current[droneIdx].mesh.position);
@@ -1119,6 +1215,18 @@ export const ArArena: React.FC<ArArenaProps> = ({
         </div>
 
         <div className="row-actions">
+          {mode === 'solo' && (
+            <button
+              className="hud-exit"
+              onClick={() => {
+                recenterDrones();
+                needsRecenterRef.current = false;
+              }}
+              title="Bring drones in front of camera"
+            >
+              <RotateCcw size={15} /> Recenter
+            </button>
+          )}
           <button className="hud-exit" onClick={enterFullscreenLandscape} title="Fullscreen / Landscape">
             <Maximize2 size={15} />
           </button>
@@ -1158,7 +1266,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
         </div>
       )}
 
-      {/* Left / Right Off-Screen Drone Alerts */}
+      {/* Left / Right / Up / Down Off-Screen Drone Alerts */}
       {mode === 'solo' && droneRadar.leftNearestDist !== null && (
         <div className="edge-indicator left">
           <ChevronLeft size={18} />
@@ -1169,6 +1277,18 @@ export const ArArena: React.FC<ArArenaProps> = ({
         <div className="edge-indicator right">
           <span>DRONE RIGHT ({droneRadar.rightNearestDist.toFixed(1)}m)</span>
           <ChevronRight size={18} />
+        </div>
+      )}
+      {mode === 'solo' && droneRadar.upNearestDist !== null && (
+        <div className="edge-indicator top">
+          <ChevronUp size={18} />
+          <span>LOOK UP ({droneRadar.upNearestDist.toFixed(1)}m)</span>
+        </div>
+      )}
+      {mode === 'solo' && droneRadar.downNearestDist !== null && (
+        <div className="edge-indicator bottom">
+          <span>LOOK DOWN ({droneRadar.downNearestDist.toFixed(1)}m)</span>
+          <ChevronDown size={18} />
         </div>
       )}
 

@@ -1078,10 +1078,28 @@ input[type='text'], input[type='url'] {
 
 .edge-indicator.left { left: 10px; }
 .edge-indicator.right { right: 10px; }
+.edge-indicator.top {
+  top: 86px;
+  left: 50%;
+  transform: translateX(-50%);
+  animation: pulse-edge-x 0.7s infinite alternate;
+}
+.edge-indicator.bottom {
+  top: auto;
+  bottom: 120px;
+  left: 50%;
+  transform: translateX(-50%);
+  animation: pulse-edge-x 0.7s infinite alternate;
+}
 
 @keyframes pulse-edge {
   from { opacity: 0.78; transform: translateY(-50%) scale(0.97); }
   to { opacity: 1; transform: translateY(-50%) scale(1.03); }
+}
+
+@keyframes pulse-edge-x {
+  from { opacity: 0.78; transform: translateX(-50%) scale(0.97); }
+  to { opacity: 1; transform: translateX(-50%) scale(1.03); }
 }
 
 /* Live Squad Players Roster & Real-Time Health Bars */

@@ -319,7 +319,7 @@ fun ArArenaScreen(
                     color = parseHexColor(boss.color, Color.Red),
                     isBoss = true,
                     angleRad = yawRad,
-                    pitchOffset = 0.05f,
+                    pitchOffset = pitchRad + 0.05f,
                     distanceMeters = 4.4f,
                 )
             )
@@ -342,8 +342,8 @@ fun ArArenaScreen(
                     score = arch.score,
                     color = parseHexColor(arch.color, Color.Cyan),
                     isBoss = false,
-                    angleRad = yawRad + ((i.toFloat() / (count - 1).coerceAtLeast(1)) - 0.5f) * 1.2f,
-                    pitchOffset = (Random.nextFloat() - 0.5f) * 0.28f,
+                    angleRad = yawRad + ((i.toFloat() / (count - 1).coerceAtLeast(1)) - 0.5f) * 0.72f,
+                    pitchOffset = pitchRad + (Random.nextFloat() - 0.5f) * 0.24f,
                     distanceMeters = 3.2f + Random.nextFloat() * 1.6f,
                 )
             )
