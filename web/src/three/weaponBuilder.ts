@@ -7,6 +7,8 @@ import { getBrushedMetalBump, getHoloReticleTexture, getMuzzleFlashTexture } fro
 export interface BuiltWeapon {
   root: THREE.Group;
   modelHolder: THREE.Group;
+  magazineGroup: THREE.Group;
+  magRestPos: THREE.Vector3;
   muzzleAnchor: THREE.Object3D;
   muzzleFlash: THREE.Sprite;
   energyMaterial: THREE.MeshStandardMaterial;
@@ -189,6 +191,12 @@ export function buildModularWeapon(
   const modelHolder = new THREE.Group();
   root.add(modelHolder);
 
+  const magazineGroup = new THREE.Group();
+  magazineGroup.name = 'tactical_magazine';
+  const magRestPos = new THREE.Vector3(0, -0.06, -0.04);
+  magazineGroup.position.copy(magRestPos);
+  modelHolder.add(magazineGroup);
+
   const accentHex = skin.id === 'skin_tactical' ? weapon.accent : skin.emissiveHex;
   const energyMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(accentHex),
@@ -241,6 +249,40 @@ export function buildModularWeapon(
     const { muzzleZ, topY, bottomY } = normalizePbrWeapon(gunScene, entry.targetLen, skin);
     modelHolder.clear();
     modelHolder.add(gunScene);
+
+    // Tactical detachable 3D magazine (visibly drops & reinserts on reload)
+    magazineGroup.clear();
+    const isDrum = weapon.id === 'shotgun_striker' || weapon.id === 'heavy_mammoth';
+    const isPistol = weapon.category === 'pistol';
+    const isExtMag = attachmentIds.includes('mag_ext');
+    if (isDrum) {
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.048, 20), metalMat);
+      drum.rotation.x = Math.PI / 2;
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.051, 16), energyMat);
+      cap.rotation.x = Math.PI / 2;
+      magazineGroup.add(drum, cap);
+      magRestPos.set(0, bottomY * 0.55 - 0.02, -entry.targetLen * 0.07);
+    } else if (isPistol) {
+      const magH = isExtMag ? 0.11 : 0.075;
+      const stick = new THREE.Mesh(new THREE.BoxGeometry(0.02, magH, 0.03), metalMat);
+      const basePlate = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.012, 0.036), energyMat);
+      basePlate.position.set(0, -magH * 0.5, 0);
+      magazineGroup.add(stick, basePlate);
+      magazineGroup.rotation.x = 0.24;
+      magRestPos.set(0, bottomY * 0.65 - magH * 0.35, entry.targetLen * 0.16);
+    } else {
+      const magH = isExtMag ? 0.135 : 0.095;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.024, magH, 0.048), metalMat);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.026, magH * 0.48, 0.008), energyMat);
+      stripe.position.set(0, 0, -0.018);
+      const floorPlate = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.012, 0.054), metalMat);
+      floorPlate.position.set(0, -magH * 0.5, 0);
+      magazineGroup.add(body, stripe, floorPlate);
+      magazineGroup.rotation.x = weapon.category === 'rifle' ? -0.16 : -0.06;
+      magRestPos.set(0, bottomY * 0.52 - magH * 0.38, -entry.targetLen * 0.08);
+    }
+    magazineGroup.position.copy(magRestPos);
+    modelHolder.add(magazineGroup);
 
     let effectiveMuzzleZ = muzzleZ;
 
@@ -318,6 +360,8 @@ export function buildModularWeapon(
   return {
     root,
     modelHolder,
+    magazineGroup,
+    magRestPos,
     muzzleAnchor,
     muzzleFlash,
     energyMaterial: energyMat,

@@ -15,7 +15,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -187,7 +190,24 @@ fun ArArenaScreen(
 
     var ammo by remember { mutableIntStateOf(stats.magSize) }
     var reloading by remember { mutableStateOf(false) }
+    var reloadDurationMs by remember { mutableLongStateOf(stats.reloadMs) }
+    var reloadProgress by remember { mutableFloatStateOf(0f) }
     var ads by remember { mutableStateOf(false) }
+
+    LaunchedEffect(reloading, reloadDurationMs) {
+        if (!reloading) {
+            reloadProgress = 0f
+            return@LaunchedEffect
+        }
+        val start = System.currentTimeMillis()
+        val dur = reloadDurationMs.coerceAtLeast(400L).toFloat()
+        while (reloading) {
+            val p = ((System.currentTimeMillis() - start) / dur).coerceIn(0f, 1f)
+            reloadProgress = p
+            if (p >= 1f) break
+            delay(16L)
+        }
+    }
     var hitMarker by remember { mutableStateOf(false) }
     var damageFlash by remember { mutableStateOf(false) }
     var flashBlind by remember { mutableStateOf(false) }
@@ -278,6 +298,19 @@ fun ArArenaScreen(
                     audio.playCooldownPurge()
                     reloading = false
                     ammo = stats.magSize
+                }
+            }
+            is ServerEvent.ReloadStarted -> {
+                if (lastEvent.playerId == playerId) {
+                    reloadDurationMs = lastEvent.reloadMs
+                    reloading = true
+                    audio.playReload(weapon.category)
+                }
+            }
+            is ServerEvent.PlayerReloaded -> {
+                if (lastEvent.playerId == playerId) {
+                    reloading = false
+                    ammo = lastEvent.ammo
                 }
             }
             is ServerEvent.ErrorMsg -> {
@@ -388,6 +421,7 @@ fun ArArenaScreen(
             network.reload()
             return
         }
+        reloadDurationMs = stats.reloadMs
         reloading = true
         audio.playReload(weapon.category)
         scope.launch {
@@ -579,6 +613,7 @@ fun ArArenaScreen(
                 .align(Alignment.BottomEnd)
                 .padding(end = 12.dp, bottom = 115.dp)
                 .size(width = 200.dp, height = 110.dp),
+            reloadProgress = reloadProgress,
         )
 
         // Top HUD
@@ -804,7 +839,39 @@ fun ArArenaScreen(
                         .clip(CircleShape)
                         .background(Color(0xFFDC2626))
                         .border(2.dp, Color(0xFFFECACA), CircleShape)
-                        .clickable { handleFire() },
+                        .pointerInput(weapon.id, stats.minFireIntervalMs, stats.burst) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                when (weapon.fireMode) {
+                                    "auto" -> {
+                                        val autoJob = scope.launch {
+                                            while (true) {
+                                                handleFire()
+                                                delay(stats.minFireIntervalMs.coerceAtLeast(45L))
+                                            }
+                                        }
+                                        waitForUpOrCancellation()
+                                        autoJob.cancel()
+                                    }
+                                    "burst" -> {
+                                        val rounds = stats.burst.coerceAtLeast(3).coerceAtMost(ammo.coerceAtLeast(1))
+                                        val stepMs = stats.minFireIntervalMs.coerceAtLeast(70L)
+                                        scope.launch {
+                                            for (i in 0 until rounds) {
+                                                if (reloading || soloGameOver || ammo <= 0) break
+                                                handleFire()
+                                                if (i < rounds - 1) delay(stepMs)
+                                            }
+                                        }
+                                        waitForUpOrCancellation()
+                                    }
+                                    else -> {
+                                        handleFire()
+                                        waitForUpOrCancellation()
+                                    }
+                                }
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Default.Whatshot, contentDescription = "Fire", tint = Color.White, modifier = Modifier.size(30.dp))

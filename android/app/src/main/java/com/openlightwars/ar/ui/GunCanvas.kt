@@ -10,6 +10,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import kotlin.math.PI
+import kotlin.math.sin
 import com.openlightwars.ar.model.SkinSpec
 import com.openlightwars.ar.model.WeaponSpec
 
@@ -25,6 +28,7 @@ fun GunPreviewCanvas(
     attachments: List<String>,
     skin: SkinSpec?,
     modifier: Modifier = Modifier,
+    reloadProgress: Float = 0f,
 ) {
     val primary = parseHexColor(skin?.primaryHex ?: "#1E293B", Color(0xFF1E293B))
     val secondary = parseHexColor(skin?.secondaryHex ?: "#475569", Color(0xFF475569))
@@ -37,7 +41,33 @@ fun GunPreviewCanvas(
         val h = size.height
         val cy = h * 0.52f
 
-        val isPistol = weapon.category == "pistol"
+        val p = reloadProgress.coerceIn(0f, 1f)
+        val tiltEnvelope = when {
+            p <= 0f || p >= 1f -> 0f
+            p < 0.18f -> p / 0.18f
+            p > 0.78f -> (1f - p) / 0.22f
+            else -> 1f
+        }
+        val boltKick = if (p in 0.76f..0.90f) sin(((p - 0.76f) / 0.14f) * PI).toFloat() * 10f else 0f
+        val magDrop = when {
+            p <= 0f -> 0f
+            p in 0.16f..0.45f -> {
+                val t = (p - 0.16f) / 0.29f
+                h * 0.34f * t * t
+            }
+            p in 0.45f..0.72f -> {
+                val t = 1f - (1f - (p - 0.45f) / 0.27f) * (1f - (p - 0.45f) / 0.27f)
+                h * 0.34f * (1f - t)
+            }
+            p in 0.72f..0.80f -> -sin(((p - 0.72f) / 0.08f) * PI).toFloat() * 4f
+            else -> 0f
+        }
+
+        withTransform({
+            rotate(degrees = -16f * tiltEnvelope - boltKick * 0.35f, pivot = Offset(w * 0.48f, cy))
+            translate(left = -boltKick * 0.5f, top = -tiltEnvelope * 10f - boltKick * 0.4f)
+        }) {
+            val isPistol = weapon.category == "pistol"
         val isHeavy = weapon.category == "heavy"
         val bodyLeft = if (isPistol) w * 0.34f else w * 0.24f
         val bodyRight = if (isHeavy) w * 0.66f else w * 0.60f
@@ -146,22 +176,31 @@ fun GunPreviewCanvas(
         }
         drawPath(gripPath, if (has("grip_tac")) glow.copy(alpha = 0.85f) else Color(0xFF0F172A))
 
-        // Magazine
-        if (!isPistol) {
+        // Magazine (animated eject & reinsert during reload)
+        if (isPistol) {
+            if (p > 0f) {
+                drawRoundRect(
+                    glow.copy(alpha = 0.9f),
+                    Offset(gripX - 6f, bodyTop + bodyH + 6f + magDrop),
+                    Size(20f, h * 0.19f),
+                    CornerRadius(4f),
+                )
+            }
+        } else {
             val magX = bodyLeft + (bodyRight - bodyLeft) * 0.56f
             val magH = if (has("mag_ext")) h * 0.24f else h * 0.16f
             if (weapon.id.contains("mammoth") || weapon.id.contains("striker")) {
-                drawCircle(secondary, radius = h * 0.13f, center = Offset(magX + 14f, bodyTop + bodyH + h * 0.08f))
-                drawCircle(glow, radius = h * 0.05f, center = Offset(magX + 14f, bodyTop + bodyH + h * 0.08f))
+                drawCircle(secondary, radius = h * 0.13f, center = Offset(magX + 14f, bodyTop + bodyH + h * 0.08f + magDrop))
+                drawCircle(glow, radius = h * 0.05f, center = Offset(magX + 14f, bodyTop + bodyH + h * 0.08f + magDrop))
             } else {
                 drawRoundRect(
                     Color(0xFF0F172A),
-                    Offset(magX, bodyTop + bodyH - 4f),
+                    Offset(magX, bodyTop + bodyH - 4f + magDrop),
                     Size(28f, magH),
                     CornerRadius(6f),
                 )
                 if (has("mag_fast")) {
-                    drawCircle(glow, radius = 9f, center = Offset(magX + 14f, bodyTop + bodyH + magH + 4f), style = Stroke(4f))
+                    drawCircle(glow, radius = 9f, center = Offset(magX + 14f, bodyTop + bodyH + magH + 4f + magDrop), style = Stroke(4f))
                 }
             }
         }
@@ -186,6 +225,7 @@ fun GunPreviewCanvas(
         // Perk Overclock
         if (has("perk_overclock")) {
             drawRoundRect(glow, Offset(bodyLeft + 34f, bodyTop + bodyH * 0.16f), Size(38f, 12f), CornerRadius(6f))
+        }
         }
     }
 }

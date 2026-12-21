@@ -192,9 +192,28 @@ export const ArArena: React.FC<ArArenaProps> = ({
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const weaponGroupRef = useRef<THREE.Group | null>(null);
+  const magazineGroupRef = useRef<THREE.Group | null>(null);
+  const magRestPosRef = useRef(new THREE.Vector3(0, -0.06, -0.04));
+  const reloadAnimRef = useRef<{ active: boolean; startAt: number; durationMs: number }>({
+    active: false,
+    startAt: 0,
+    durationMs: 1500,
+  });
   const muzzleAnchorRef = useRef<THREE.Object3D | null>(null);
   const muzzleFlashRef = useRef<THREE.Sprite | null>(null);
   const tracersRef = useRef<Array<{ mesh: THREE.Mesh; expiresAt: number }>>([]);
+  const ammoRef = useRef(ammo);
+  ammoRef.current = ammo;
+  const reloadingRef = useRef(reloading);
+  reloadingRef.current = reloading;
+  const speedLockRef = useRef(speedLock);
+  speedLockRef.current = speedLock;
+  const soloGameOverRef = useRef(soloGameOver);
+  soloGameOverRef.current = soloGameOver;
+  const fireHeldRef = useRef(false);
+  const autoFireIntervalRef = useRef<number | null>(null);
+  const burstBusyRef = useRef(false);
+  const fireSingleShotRef = useRef<() => boolean>(() => false);
   const soloHpRef = useRef(soloHp);
   soloHpRef.current = soloHp;
   const soloWaveRef = useRef(soloWave);
@@ -356,16 +375,28 @@ export const ArArena: React.FC<ArArenaProps> = ({
         lastServerMessage.attacker_id === playerId
       ) {
         soundEngine.playCooldownPurge();
+        reloadingRef.current = false;
         setReloading(false);
+        reloadAnimRef.current.active = false;
+        ammoRef.current = effectiveStats.magSize;
         setAmmo(effectiveStats.magSize);
         setStatusBanner('COOLDOWN DEVICE: BLASTER READY');
         scheduleTimeout(() => setStatusBanner(null), 1600);
       }
     } else if (lastServerMessage.type === 'reload_started' && lastServerMessage.player_id === playerId) {
+      reloadingRef.current = true;
       setReloading(true);
+      reloadAnimRef.current = {
+        active: true,
+        startAt: performance.now(),
+        durationMs: Math.max(400, lastServerMessage.reload_ms || effectiveStats.reloadMs),
+      };
       soundEngine.playReload(weaponSpec.category);
     } else if (lastServerMessage.type === 'player_reloaded' && lastServerMessage.player_id === playerId) {
+      reloadingRef.current = false;
       setReloading(false);
+      reloadAnimRef.current.active = false;
+      ammoRef.current = lastServerMessage.ammo;
       setAmmo(lastServerMessage.ammo);
     } else if (lastServerMessage.type === 'error') {
       setStatusBanner(lastServerMessage.message);
@@ -651,6 +682,8 @@ export const ArArena: React.FC<ArArenaProps> = ({
     camera.add(built.root);
     scene.add(camera);
     weaponGroupRef.current = built.root;
+    magazineGroupRef.current = built.magazineGroup;
+    magRestPosRef.current = built.magRestPos;
     muzzleAnchorRef.current = built.muzzleAnchor;
     muzzleFlashRef.current = built.muzzleFlash;
 
@@ -717,21 +750,86 @@ export const ArArena: React.FC<ArArenaProps> = ({
       if (weaponGroupRef.current) {
         recoilRef.current = Math.max(0, recoilRef.current - dt * 6.5);
         const isAds = adsActiveRef.current;
-        const targetX = isAds ? 0.0 : 0.18;
-        const targetY = isAds ? -0.115 : -0.17;
-        const targetZ = (isAds ? -0.30 : -0.36) + recoilRef.current * 0.045;
-        weaponGroupRef.current.position.x = THREE.MathUtils.lerp(
-          weaponGroupRef.current.position.x,
-          targetX,
-          0.25
-        );
-        weaponGroupRef.current.position.y = THREE.MathUtils.lerp(
-          weaponGroupRef.current.position.y,
-          targetY,
-          0.25
-        );
-        weaponGroupRef.current.position.z = targetZ;
-        weaponGroupRef.current.rotation.x = recoilRef.current * 0.14;
+        const baseX = isAds ? 0.0 : 0.18;
+        const baseY = isAds ? -0.115 : -0.17;
+        const baseZ = (isAds ? -0.30 : -0.36) + recoilRef.current * 0.045;
+
+        const rAnim = reloadAnimRef.current;
+        if (rAnim.active) {
+          const p = THREE.MathUtils.clamp(
+            (now - rAnim.startAt) / Math.max(400, rAnim.durationMs),
+            0,
+            1
+          );
+          // Smooth gun tilt envelope during reload
+          let tiltEnvelope = 1;
+          if (p < 0.18) {
+            tiltEnvelope = p / 0.18;
+          } else if (p > 0.78) {
+            tiltEnvelope = Math.max(0, (1 - p) / 0.22);
+          }
+          // Bolt-rack punch right after magazine seats
+          const boltKick = p >= 0.76 && p <= 0.90 ? Math.sin(((p - 0.76) / 0.14) * Math.PI) * 0.032 : 0;
+
+          weaponGroupRef.current.position.set(
+            baseX - tiltEnvelope * 0.035,
+            baseY - tiltEnvelope * 0.04 + boltKick * 0.35,
+            baseZ + boltKick
+          );
+          weaponGroupRef.current.rotation.set(
+            tiltEnvelope * 0.26 + boltKick * 1.4,
+            0,
+            tiltEnvelope * 0.42
+          );
+
+          if (magazineGroupRef.current) {
+            const rest = magRestPosRef.current;
+            let dropOffset = 0;
+            let tiltMag = 0;
+            if (p >= 0.16 && p < 0.45) {
+              // Empty magazine drops downward out of the well
+              const t = (p - 0.16) / 0.29;
+              dropOffset = -0.32 * t * t;
+              tiltMag = 0.42 * t;
+            } else if (p >= 0.45 && p < 0.72) {
+              // Fresh magazine slides upward cleanly into the well
+              const t = 1 - Math.pow(1 - (p - 0.45) / 0.27, 2);
+              dropOffset = -0.32 * (1 - t);
+              tiltMag = 0.18 * (1 - t);
+            } else if (p >= 0.72 && p < 0.80) {
+              // Lock-in seat bump
+              const t = Math.sin(((p - 0.72) / 0.08) * Math.PI);
+              dropOffset = 0.012 * t;
+            }
+            magazineGroupRef.current.position.set(rest.x, rest.y + dropOffset, rest.z);
+            magazineGroupRef.current.rotation.z = tiltMag;
+          }
+
+          if (p >= 1) {
+            rAnim.active = false;
+          }
+        } else {
+          weaponGroupRef.current.position.x = THREE.MathUtils.lerp(
+            weaponGroupRef.current.position.x,
+            baseX,
+            0.25
+          );
+          weaponGroupRef.current.position.y = THREE.MathUtils.lerp(
+            weaponGroupRef.current.position.y,
+            baseY,
+            0.25
+          );
+          weaponGroupRef.current.position.z = baseZ;
+          weaponGroupRef.current.rotation.set(
+            recoilRef.current * 0.14,
+            0,
+            THREE.MathUtils.lerp(weaponGroupRef.current.rotation.z, 0, 0.25)
+          );
+          if (magazineGroupRef.current) {
+            magazineGroupRef.current.position.copy(magRestPosRef.current);
+            magazineGroupRef.current.rotation.z = 0;
+          }
+        }
       }
 
       if (muzzleFlashRef.current) {
@@ -945,42 +1043,82 @@ export const ArArena: React.FC<ArArenaProps> = ({
   };
 
   const triggerReload = useCallback(() => {
-    if (reloading || ammo >= effectiveStats.magSize) return;
+    if (reloadingRef.current || ammoRef.current >= effectiveStats.magSize) return;
+    if (autoFireIntervalRef.current !== null) {
+      clearInterval(autoFireIntervalRef.current);
+      autoFireIntervalRef.current = null;
+    }
+    fireHeldRef.current = false;
+    burstBusyRef.current = false;
+
     if (mode === 'squad' && socket) {
       socket.send({ type: 'reload' });
       return;
     }
-    setReloading(true);
-    soundEngine.playReload(weaponSpec.category);
     const reloadDelay =
       activeCoreRef.current === 'quick_reload'
         ? effectiveStats.reloadMs * 0.55
         : effectiveStats.reloadMs;
+    reloadingRef.current = true;
+    setReloading(true);
+    reloadAnimRef.current = {
+      active: true,
+      startAt: performance.now(),
+      durationMs: Math.max(400, reloadDelay),
+    };
+    soundEngine.playReload(weaponSpec.category);
     scheduleTimeout(() => {
+      ammoRef.current = effectiveStats.magSize;
+      reloadingRef.current = false;
+      reloadAnimRef.current.active = false;
       setAmmo(effectiveStats.magSize);
       setReloading(false);
     }, reloadDelay);
-  }, [reloading, ammo, effectiveStats.magSize, effectiveStats.reloadMs, mode, socket, weaponSpec.category, scheduleTimeout]);
+  }, [effectiveStats.magSize, effectiveStats.reloadMs, mode, socket, weaponSpec.category, scheduleTimeout]);
 
-  const handleFire = () => {
-    if (speedLock) {
+  const stopFiring = useCallback(() => {
+    fireHeldRef.current = false;
+    if (autoFireIntervalRef.current !== null) {
+      clearInterval(autoFireIntervalRef.current);
+      autoFireIntervalRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('pointerup', stopFiring);
+    window.addEventListener('pointercancel', stopFiring);
+    window.addEventListener('blur', stopFiring);
+    return () => {
+      stopFiring();
+      window.removeEventListener('pointerup', stopFiring);
+      window.removeEventListener('pointercancel', stopFiring);
+      window.removeEventListener('blur', stopFiring);
+    };
+  }, [stopFiring]);
+
+  const fireSingleShot = (): boolean => {
+    if (speedLockRef.current) {
       setStatusBanner('SPEED LOCK ACTIVE — Slow down below 1.65 m/s to fire');
       scheduleTimeout(() => setStatusBanner(null), 1500);
-      return;
+      stopFiring();
+      return false;
     }
-    if (reloading) return;
-    if (soloGameOver) return;
+    if (reloadingRef.current || soloGameOverRef.current) {
+      stopFiring();
+      return false;
+    }
 
     const now = performance.now();
     const interval =
       activeCoreRef.current === 'fire_rate_20'
         ? effectiveStats.minFireIntervalMs * 0.8
         : effectiveStats.minFireIntervalMs;
-    if (now - lastShotAtRef.current < interval) return;
+    if (now - lastShotAtRef.current < interval * 0.92) return false;
 
-    if (ammo <= 0) {
+    if (ammoRef.current <= 0) {
+      stopFiring();
       triggerReload();
-      return;
+      return false;
     }
 
     lastShotAtRef.current = now;
@@ -993,9 +1131,11 @@ export const ArArena: React.FC<ArArenaProps> = ({
     );
 
     if (activeCoreRef.current !== 'infinite_mag_10s') {
-      const nextAmmo = ammo - 1;
+      const nextAmmo = Math.max(0, ammoRef.current - 1);
+      ammoRef.current = nextAmmo;
       setAmmo(nextAmmo);
       if (nextAmmo === 0 && spec.rules.autoReloadOnEmpty && mode === 'solo') {
+        stopFiring();
         scheduleTimeout(() => triggerReload(), 60);
       }
     }
@@ -1110,7 +1250,70 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
       spawnLaserTracer(endPos);
     }
+    return true;
   };
+  fireSingleShotRef.current = fireSingleShot;
+
+  const startFiring = () => {
+    soundEngine.unlock();
+    if (reloadingRef.current || soloGameOverRef.current) return;
+    if (ammoRef.current <= 0) {
+      triggerReload();
+      return;
+    }
+
+    const baseInterval =
+      activeCoreRef.current === 'fire_rate_20'
+        ? effectiveStats.minFireIntervalMs * 0.8
+        : effectiveStats.minFireIntervalMs;
+
+    if (weaponSpec.fireMode === 'auto') {
+      fireHeldRef.current = true;
+      fireSingleShotRef.current();
+      if (autoFireIntervalRef.current !== null) {
+        clearInterval(autoFireIntervalRef.current);
+      }
+      autoFireIntervalRef.current = window.setInterval(() => {
+        if (!fireHeldRef.current || reloadingRef.current || soloGameOverRef.current || ammoRef.current <= 0) {
+          stopFiring();
+          return;
+        }
+        fireSingleShotRef.current();
+      }, Math.max(45, Math.round(baseInterval)));
+      return;
+    }
+
+    if (weaponSpec.fireMode === 'burst') {
+      if (burstBusyRef.current) return;
+      const rounds = Math.min(Math.max(2, effectiveStats.burst || 3), Math.max(1, ammoRef.current));
+      const stepMs = Math.max(70, Math.round(baseInterval));
+      burstBusyRef.current = true;
+      fireSingleShotRef.current();
+      for (let i = 1; i < rounds; i++) {
+        scheduleTimeout(() => {
+          if (!reloadingRef.current && !soloGameOverRef.current && ammoRef.current > 0) {
+            fireSingleShotRef.current();
+          }
+          if (i === rounds - 1) {
+            burstBusyRef.current = false;
+          }
+        }, stepMs * i);
+      }
+      if (rounds === 1) {
+        burstBusyRef.current = false;
+      }
+      return;
+    }
+
+    fireSingleShotRef.current();
+  };
+
+  const fireModeLabel =
+    weaponSpec.fireMode === 'auto'
+      ? 'AUTO'
+      : weaponSpec.fireMode === 'burst'
+        ? `${effectiveStats.burst || 3}x BURST`
+        : weaponSpec.fireMode.toUpperCase();
 
   const handleUseGadget = () => {
     const gadget =
@@ -1398,7 +1601,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
             <div className="hp-fill" style={{ width: `${hpPct}%` }} />
           </div>
           <div className="vitals-row">
-            <span>{weaponSpec.name}</span>
+            <span>{weaponSpec.name} • {fireModeLabel}</span>
             <strong>{reloading ? 'RELOADING...' : `${ammo} / ${effectiveStats.magSize}`}</strong>
           </div>
         </div>
@@ -1421,9 +1624,13 @@ export const ArArena: React.FC<ArArenaProps> = ({
             <span>{cooldownLeftSec > 0 ? `${cooldownLeftSec}s` : 'TECH'}</span>
           </button>
 
-          <button className="hud-btn" onClick={triggerReload} disabled={reloading}>
-            <RotateCcw size={18} />
-            <span>RELOAD</span>
+          <button
+            className={`hud-btn ${reloading ? 'reloading' : ''}`}
+            onClick={triggerReload}
+            disabled={reloading}
+          >
+            <RotateCcw size={18} className={reloading ? 'spin-icon' : ''} />
+            <span>{reloading ? 'MAG...' : 'RELOAD'}</span>
           </button>
 
           <button
@@ -1431,12 +1638,14 @@ export const ArArena: React.FC<ArArenaProps> = ({
             onPointerDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              soundEngine.unlock();
-              handleFire();
+              startFiring();
             }}
+            onPointerUp={stopFiring}
+            onPointerCancel={stopFiring}
+            onPointerLeave={stopFiring}
           >
             <Flame size={22} />
-            <span>FIRE</span>
+            <span>{weaponSpec.fireMode === 'auto' ? 'HOLD' : weaponSpec.fireMode === 'burst' ? 'BURST' : 'FIRE'}</span>
           </button>
         </div>
       </div>

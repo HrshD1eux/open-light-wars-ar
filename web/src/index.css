@@ -959,6 +959,20 @@ input[type='text'], input[type='url'] {
   background: #fef3c7;
 }
 
+.hud-btn.reloading {
+  border-color: #0284c7;
+  color: #0284c7;
+}
+
+.spin-icon {
+  animation: spin-reload 0.8s linear infinite;
+}
+
+@keyframes spin-reload {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(-360deg); }
+}
+
 .hud-fire-btn {
   width: 78px;
   height: 78px;
