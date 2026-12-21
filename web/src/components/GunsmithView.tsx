@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Crosshair, RotateCw, Shield, Sparkles, Volume2 } from 'lucide-react';
+import { Check, Coins, Crosshair, Lock, RotateCw, Shield, Sparkles, Volume2 } from 'lucide-react';
 import type { AttachmentSlot, GameSpec, PlayerProfile } from '../types/game';
 import { computeEffectiveStats } from '../services/spec';
 import { buildModularWeapon } from '../three/weaponBuilder';
 import { soundEngine } from '../services/audio';
-import { xpToTier } from '../services/profile';
+import { getWeaponCoinCost } from '../services/profile';
 
 interface GunsmithViewProps {
   spec: GameSpec;
@@ -24,15 +24,23 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>('all');
   const [activeSlot, setActiveSlot] = useState<AttachmentSlot>('optic');
+  const [inspectedWeaponId, setInspectedWeaponId] = useState(profile.selectedWeaponId);
   const [autoSpin, setAutoSpin] = useState(true);
   const [evenPreview, setEvenPreview] = useState(false);
 
-  const playerTier = xpToTier(profile.xp);
-
-  const selectedWeapon = useMemo(
-    () => spec.weapons.find((w) => w.id === profile.selectedWeaponId) || spec.weapons[0],
-    [spec.weapons, profile.selectedWeaponId]
+  const inspectedWeapon = useMemo(
+    () => spec.weapons.find((w) => w.id === inspectedWeaponId) || spec.weapons[0],
+    [spec.weapons, inspectedWeaponId]
   );
+
+  const isUnlocked = useMemo(
+    () =>
+      profile.unlockedWeapons.includes(inspectedWeapon.id) ||
+      getWeaponCoinCost(inspectedWeapon) === 0,
+    [profile.unlockedWeapons, inspectedWeapon]
+  );
+  const isEquipped = profile.selectedWeaponId === inspectedWeapon.id;
+  const coinCost = getWeaponCoinCost(inspectedWeapon);
 
   const selectedSkin = useMemo(
     () => spec.skins.find((s) => s.id === profile.selectedSkinId) || spec.skins[0],
@@ -45,19 +53,19 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
   );
 
   const baseStats = useMemo(
-    () => computeEffectiveStats(spec, selectedWeapon.id, [], true)!,
-    [spec, selectedWeapon.id]
+    () => computeEffectiveStats(spec, inspectedWeapon.id, [], true)!,
+    [spec, inspectedWeapon.id]
   );
 
   const moddedStats = useMemo(
     () =>
       computeEffectiveStats(
         spec,
-        selectedWeapon.id,
+        inspectedWeapon.id,
         equippedAttachmentIds,
         evenPreview
       )!,
-    [spec, selectedWeapon.id, equippedAttachmentIds, evenPreview]
+    [spec, inspectedWeapon.id, equippedAttachmentIds, evenPreview]
   );
 
   const filteredWeapons = useMemo(
@@ -73,7 +81,7 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
     [spec.attachments, activeSlot]
   );
 
-  // 3D Interactive Preview
+  // 3D Interactive Preview (works for BOTH locked and unlocked weapons!)
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -86,13 +94,13 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
       50
     );
     camera.position.set(0.42, 0.22, 0.65);
-    camera.lookAt(0, 0, -0.08);
+    camera.lookAt(0, 0, -0.05);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.35;
+    renderer.toneMappingExposure = 1.4;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.innerHTML = '';
@@ -101,21 +109,20 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
-    const ambient = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.9);
+    const ambient = new THREE.HemisphereLight(0xffffff, 0x94a3b8, 1.1);
     scene.add(ambient);
     const key = new THREE.DirectionalLight(0xffffff, 2.8);
     key.position.set(1.8, 3.2, 2.4);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
     scene.add(key);
-    const rim = new THREE.DirectionalLight(0x38bdf8, 1.4);
+    const rim = new THREE.DirectionalLight(0x0284c7, 1.1);
     rim.position.set(-2.2, 0.8, -2.0);
     scene.add(rim);
 
-    // Matte studio turntable & subtle accent ring
     const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(0.38, 48),
-      new THREE.MeshStandardMaterial({ color: 0x0b1120, roughness: 0.7, metalness: 0.2 })
+      new THREE.CircleGeometry(0.4, 48),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.75, metalness: 0.1 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -0.22;
@@ -123,12 +130,12 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
     scene.add(floor);
 
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.38, 0.395, 48),
+      new THREE.RingGeometry(0.39, 0.405, 48),
       new THREE.MeshBasicMaterial({
-        color: new THREE.Color(selectedWeapon.accent),
+        color: new THREE.Color(inspectedWeapon.accent),
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.7,
       })
     );
     ring.rotation.x = Math.PI / 2;
@@ -136,7 +143,7 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
     scene.add(ring);
 
     const built = buildModularWeapon(
-      selectedWeapon,
+      inspectedWeapon,
       evenPreview ? [] : equippedAttachmentIds,
       selectedSkin
     );
@@ -197,7 +204,7 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
       pmrem.dispose();
       renderer.dispose();
     };
-  }, [selectedWeapon, selectedSkin, equippedAttachmentIds, autoSpin, evenPreview]);
+  }, [inspectedWeapon, selectedSkin, equippedAttachmentIds, autoSpin, evenPreview]);
 
   const toggleAttachment = (slot: AttachmentSlot, attId: string) => {
     const current = profile.selectedAttachments[slot];
@@ -210,25 +217,59 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
     onUpdateProfile({ ...profile, selectedAttachments: nextMap });
   };
 
+  const handleEquip = () => {
+    if (!isUnlocked) return;
+    soundEngine.playReload(inspectedWeapon.category);
+    onUpdateProfile({ ...profile, selectedWeaponId: inspectedWeapon.id });
+  };
+
+  const handleUnlockWithCoins = () => {
+    if (isUnlocked || profile.coins < coinCost) return;
+    soundEngine.playCrateOpen();
+    onUpdateProfile({
+      ...profile,
+      coins: profile.coins - coinCost,
+      unlockedWeapons: [...profile.unlockedWeapons, inspectedWeapon.id],
+      selectedWeaponId: inspectedWeapon.id,
+    });
+  };
+
   return (
     <div className="gunsmith-grid">
-      {/* Left: 3D Preview & Stats */}
+      {/* Left: 3D Preview, Equip/Unlock Action & Stats */}
       <div className="panel preview-panel">
         <div className="preview-header">
           <div>
-            <span className="badge" style={{ borderColor: selectedWeapon.accent, color: selectedWeapon.accent }}>
-              {selectedWeapon.category.toUpperCase()} • {selectedWeapon.fireMode.toUpperCase()}
+            <span className="badge">
+              {inspectedWeapon.category.toUpperCase()} • {inspectedWeapon.fireMode.toUpperCase()}
             </span>
-            <h2>{selectedWeapon.name}</h2>
+            <h2>{inspectedWeapon.name}</h2>
             <p className="muted">
-              Skin: <strong>{selectedSkin.name}</strong> • Tier {selectedWeapon.unlockTier}
+              Skin: <strong>{selectedSkin.name}</strong> •{' '}
+              {isUnlocked ? 'Unlocked' : `Locked (${coinCost} Coins)`}
             </p>
           </div>
           <div className="preview-actions">
+            {isUnlocked ? (
+              <button
+                className={isEquipped ? 'btn-secondary' : 'btn-primary'}
+                disabled={isEquipped}
+                onClick={handleEquip}
+              >
+                <Check size={15} /> {isEquipped ? 'Equipped' : 'Equip Gun'}
+              </button>
+            ) : (
+              <button
+                className="btn-primary"
+                disabled={profile.coins < coinCost}
+                onClick={handleUnlockWithCoins}
+              >
+                <Coins size={15} /> Unlock ({coinCost} Coins)
+              </button>
+            )}
             <button
               className={`chip ${evenPreview ? 'chip-active' : ''}`}
               onClick={() => setEvenPreview((v) => !v)}
-              title="Preview Even Footing mode (strips attachment bonuses)"
             >
               <Shield size={14} /> Even Footing
             </button>
@@ -240,15 +281,29 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
             </button>
             <button
               className="chip"
-              onClick={() => soundEngine.playShot(selectedWeapon.category, profile.hapticsEnabled)}
+              onClick={() =>
+                soundEngine.playShot(
+                  inspectedWeapon.category,
+                  profile.hapticsEnabled,
+                  inspectedWeapon.id,
+                  equippedAttachmentIds.includes('muzzle_supp')
+                )
+              }
             >
               <Volume2 size={14} /> Test Fire
             </button>
           </div>
         </div>
 
-        <div ref={mountRef} className="three-stage" />
-        <p className="hint-text">Drag to inspect 3D modular blaster • 9 Gunsmith sockets live-updated</p>
+        <div className="stage-wrap">
+          <div ref={mountRef} className="three-stage" />
+          {!isUnlocked && (
+            <div className="stage-lock-pill">
+              <Lock size={13} /> Previewing Locked Gun — Earn Coins by playing to unlock ({profile.coins}/{coinCost} Coins)
+            </div>
+          )}
+        </div>
+        <p className="hint-text">Drag to rotate 3D firearm • Locked guns can be inspected freely</p>
 
         {/* Stat Bars */}
         <div className="stats-list">
@@ -292,7 +347,7 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
       {/* Right: 23-Weapon Arsenal & 9-Slot Gunsmith */}
       <div className="panel arsenal-panel">
         <div className="section-block">
-          <h3><Crosshair size={14} /> Arsenal ({spec.weapons.length} Blasters)</h3>
+          <h3><Crosshair size={14} /> Arsenal ({spec.weapons.length} Guns)</h3>
           <div className="cat-tabs">
             {CATEGORIES.map((cat) => (
               <button
@@ -307,20 +362,25 @@ export const GunsmithView: React.FC<GunsmithViewProps> = ({
 
           <div className="weapon-list">
             {filteredWeapons.map((w) => {
-              const active = w.id === selectedWeapon.id;
-              const unlocked = playerTier >= w.unlockTier || w.unlockTier <= 3;
+              const inspecting = w.id === inspectedWeapon.id;
+              const equipped = w.id === profile.selectedWeaponId;
+              const cost = getWeaponCoinCost(w);
+              const unlocked = profile.unlockedWeapons.includes(w.id) || cost === 0;
               return (
                 <button
                   key={w.id}
-                  disabled={!unlocked}
-                  onClick={() => onUpdateProfile({ ...profile, selectedWeaponId: w.id })}
-                  className={`weapon-card ${active ? 'active' : ''}`}
-                  style={{ borderColor: active ? w.accent : undefined }}
+                  onClick={() => setInspectedWeaponId(w.id)}
+                  className={`weapon-card ${inspecting ? 'active' : ''} ${!unlocked ? 'locked-preview' : ''}`}
                 >
                   <div className="wc-top">
                     <strong>{w.name}</strong>
-                    <span className="tier-pill" style={{ color: unlocked ? '#34D399' : '#FACC15' }}>
-                      {unlocked ? 'READY' : `TIER ${w.unlockTier}`}
+                    <span
+                      className="tier-pill"
+                      style={{
+                        color: equipped ? '#059669' : unlocked ? '#0284C7' : '#D97706',
+                      }}
+                    >
+                      {equipped ? 'EQUIPPED' : unlocked ? 'OWNED' : `${cost} COINS`}
                     </span>
                   </div>
                   <div className="wc-meta">
@@ -410,7 +470,7 @@ const StatRow: React.FC<{
         <span>
           <strong>{modded}</strong>
           {diff !== 0 && (
-            <small style={{ color: better ? '#34D399' : '#FB7185', marginLeft: 6 }}>
+            <small style={{ color: better ? '#059669' : '#DC2626', marginLeft: 6 }}>
               ({diff > 0 ? `+${diff}` : diff})
             </small>
           )}
@@ -421,7 +481,7 @@ const StatRow: React.FC<{
           className="stat-fill"
           style={{
             width: `${pct}%`,
-            background: better ? '#34D399' : '#38BDF8',
+            background: better ? '#059669' : '#0284C7',
           }}
         />
       </div>

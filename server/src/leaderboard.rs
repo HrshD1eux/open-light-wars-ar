@@ -52,38 +52,8 @@ impl LeaderboardStore {
     }
 
     pub fn seeded() -> Self {
-        let now = now_unix_ms();
-        let initial = vec![
-            LeaderboardEntry {
-                player_name: "Kestrel_Actual".into(),
-                mode: "solo".into(),
-                score: 8420,
-                wave_reached: 15,
-                kills: 64,
-                weapon_id: "rifle_caracal".into(),
-                recorded_at_ms: now.saturating_sub(3_600_000),
-            },
-            LeaderboardEntry {
-                player_name: "Valkyrie77".into(),
-                mode: "solo".into(),
-                score: 6150,
-                wave_reached: 12,
-                kills: 48,
-                weapon_id: "smg_vector".into(),
-                recorded_at_ms: now.saturating_sub(7_200_000),
-            },
-            LeaderboardEntry {
-                player_name: "ShakaSquad".into(),
-                mode: "teams".into(),
-                score: 1900,
-                wave_reached: 0,
-                kills: 19,
-                weapon_id: "rifle_vanguard".into(),
-                recorded_at_ms: now.saturating_sub(10_800_000),
-            },
-        ];
         Self {
-            entries: Arc::new(RwLock::new(initial)),
+            entries: Arc::new(RwLock::new(Vec::new())),
             persist_path: None,
         }
     }

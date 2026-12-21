@@ -27,5 +27,5 @@ Sourced from `zees-games/zz-modern-weapons` (MIT wrapper; individual model licen
   - `zz_rpg.glb` — *RPG-7* by Tactical_Beard
   - `zz_m79.glb` — *M79 Grenade Launcher* by denis1.eremin
 
-## Audio Samples (`web/public/sounds/*.ogg`)
-- `blaster.ogg`, `blaster_repeater.ogg`, `enemy_attack.ogg`, `enemy_destroy.ogg`, `enemy_hurt.ogg`, `weapon_change.ogg` — `KenneyNL/Starter-Kit-FPS` (MIT License / Kenney CC0).
+## Real Recorded Firearm Audio Samples (`web/public/sounds/*.ogg` & `android/app/src/main/res/raw/*.ogg`)
+- `ak47_shot.ogg`, `ak47_silenced.ogg`, `ak47_reload.ogg`, `ak47_click.ogg`, `awp_shot.ogg`, `awp_reload.ogg`, `deagle_shot.ogg`, `deagle_silenced.ogg`, `deagle_reload.ogg`, `mp5_shot.ogg`, `remington_shot.ogg`, `remington_reload.ogg`, `rpg_shot.ogg`, `explosion.ogg`, `flashbang_boom.ogg`, `smoke_hiss.ogg` — sourced from `Deases/GunLib` (**CC0 1.0 Public Domain**).

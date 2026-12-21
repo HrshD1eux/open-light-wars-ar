@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Award, Gift, PackageOpen, Sparkles, Zap } from 'lucide-react';
+import { Award, Coins, PackageOpen, Sparkles, Zap } from 'lucide-react';
 import type { GameSpec, PlayerProfile, SupplyDropSpec } from '../types/game';
 import { rollSupplyDrop, type DropReward } from '../services/profile';
 import { soundEngine } from '../services/audio';
@@ -15,27 +15,24 @@ export const SupplyDropsView: React.FC<SupplyDropsViewProps> = ({
   profile,
   onUpdateProfile,
 }) => {
+  const [openingDrop, setOpeningDrop] = useState<SupplyDropSpec | null>(null);
+  const [chestStage, setChestStage] = useState<'idle' | 'shaking' | 'opened'>('idle');
   const [lastReward, setLastReward] = useState<DropReward | null>(null);
-  const today = new Date().toISOString().slice(0, 10);
-  const dailyAvailable = profile.dailyClaimDate !== today;
-
-  const claimDaily = () => {
-    if (!dailyAvailable) return;
-    soundEngine.playCrateOpen();
-    onUpdateProfile({
-      ...profile,
-      credits: profile.credits + 250,
-      xp: profile.xp + 120,
-      dailyClaimDate: today,
-    });
-  };
 
   const openCrate = (drop: SupplyDropSpec) => {
-    if (profile.credits < drop.xpCost) return;
+    if (profile.coins < drop.xpCost || chestStage === 'shaking') return;
+    setOpeningDrop(drop);
+    setChestStage('shaking');
+    setLastReward(null);
     soundEngine.playCrateOpen();
+
     const { nextProfile, reward } = rollSupplyDrop(spec, drop, profile);
     onUpdateProfile(nextProfile);
-    setLastReward(reward);
+
+    window.setTimeout(() => {
+      setChestStage('opened');
+      setLastReward(reward);
+    }, 950);
   };
 
   return (
@@ -43,43 +40,50 @@ export const SupplyDropsView: React.FC<SupplyDropsViewProps> = ({
       <div className="panel">
         <div className="panel-head">
           <div>
-            <h2><PackageOpen size={18} /> Supply Drops & Locker</h2>
-            <p className="muted">Unlock weapon skins, attachments, and Tag Cards with Credits earned in Solo & Squad matches.</p>
+            <h2><PackageOpen size={18} /> Supply Chests & Armory Drops</h2>
+            <p className="muted">
+              Spend Coins earned by playing Solo or Squad matches to open animated Supply Chests for Skins, Attachments, and Tag Cards.
+            </p>
           </div>
           <div className="credits-badge">
-            <Sparkles size={15} /> {profile.credits} CR
+            <Coins size={15} /> {profile.coins} COINS
           </div>
         </div>
 
-        <div className="daily-banner">
-          <div>
-            <strong><Gift size={16} /> Daily Tactical Supply Bonus</strong>
-            <p className="muted">Claim +250 Credits & +120 XP every day.</p>
-          </div>
-          <button
-            className="btn-primary"
-            disabled={!dailyAvailable}
-            onClick={claimDaily}
-          >
-            {dailyAvailable ? 'Claim Daily Bonus' : 'Claimed Today'}
-          </button>
-        </div>
+        {/* Animated Supply Chest Stage */}
+        {openingDrop && (
+          <div className={`chest-stage ${chestStage}`} style={{ borderColor: openingDrop.color }}>
+            <div className="chest-box" style={{ '--chest-glow': openingDrop.color } as React.CSSProperties}>
+              <div className="chest-lid" style={{ borderColor: openingDrop.color }}>
+                <Sparkles size={20} color={openingDrop.color} />
+              </div>
+              <div className="chest-body" style={{ borderColor: openingDrop.color }}>
+                <span>{openingDrop.rarity.toUpperCase()}</span>
+              </div>
+              <div className="chest-rays" style={{ background: `radial-gradient(circle, ${openingDrop.color}55 0%, transparent 70%)` }} />
+            </div>
 
-        {lastReward && (
-          <div className="reward-reveal" style={{ borderColor: lastReward.color }}>
-            <span className="badge" style={{ color: lastReward.color, borderColor: lastReward.color }}>
-              {lastReward.rarity.toUpperCase()} UNLOCK
-            </span>
-            <h3>{lastReward.name}</h3>
-            {lastReward.duplicateBonusCredits && (
-              <p className="muted">Duplicate converted into +{lastReward.duplicateBonusCredits} bonus Credits/XP!</p>
+            {chestStage === 'shaking' && (
+              <p className="chest-status">UNLOCKING {openingDrop.name.toUpperCase()}...</p>
+            )}
+
+            {chestStage === 'opened' && lastReward && (
+              <div className="reward-reveal" style={{ borderColor: lastReward.color }}>
+                <span className="badge" style={{ color: lastReward.color, borderColor: lastReward.color }}>
+                  {lastReward.rarity.toUpperCase()} UNLOCKED
+                </span>
+                <h3>{lastReward.name}</h3>
+                {lastReward.duplicateBonusXp && (
+                  <p className="muted">Duplicate converted into +{lastReward.duplicateBonusXp} Bonus XP!</p>
+                )}
+              </div>
             )}
           </div>
         )}
 
         <div className="crate-grid">
           {spec.supplyDrops.map((drop) => {
-            const affordable = profile.credits >= drop.xpCost;
+            const affordable = profile.coins >= drop.xpCost;
             return (
               <div key={drop.id} className="crate-card" style={{ borderColor: drop.color }}>
                 <span className="badge" style={{ color: drop.color, borderColor: drop.color }}>
@@ -89,10 +93,10 @@ export const SupplyDropsView: React.FC<SupplyDropsViewProps> = ({
                 <p className="muted">Guaranteed {drop.guaranteedMinRarity}+ drop</p>
                 <button
                   className="btn-primary"
-                  disabled={!affordable}
+                  disabled={!affordable || chestStage === 'shaking'}
                   onClick={() => openCrate(drop)}
                 >
-                  Open ({drop.xpCost} CR)
+                  Open ({drop.xpCost} Coins)
                 </button>
               </div>
             );
@@ -141,7 +145,7 @@ export const SupplyDropsView: React.FC<SupplyDropsViewProps> = ({
                 >
                   <strong style={{ color: card.accent }}>{card.title}</strong>
                   <span>{card.subtitle}</span>
-                  <small>{unlocked ? (active ? 'ACTIVE CARD' : 'EQUIP') : 'UNLOCK IN DROPS'}</small>
+                  <small>{unlocked ? (active ? 'ACTIVE CARD' : 'EQUIP') : 'UNLOCK IN CHESTS'}</small>
                 </button>
               );
             })}

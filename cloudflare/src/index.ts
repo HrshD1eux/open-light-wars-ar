@@ -149,39 +149,7 @@ export class LeaderboardDO implements DurableObject {
 
   private async getEntries(): Promise<LeaderboardEntry[]> {
     const stored = await this.state.storage.get<LeaderboardEntry[]>('entries');
-    if (stored) return stored;
-    const now = Date.now();
-    const seeded: LeaderboardEntry[] = [
-      {
-        playerName: 'Kestrel_Actual',
-        mode: 'solo',
-        score: 8420,
-        waveReached: 15,
-        kills: 64,
-        weaponId: 'rifle_caracal',
-        recordedAtMs: now - 3600000,
-      },
-      {
-        playerName: 'Valkyrie77',
-        mode: 'solo',
-        score: 6150,
-        waveReached: 12,
-        kills: 48,
-        weaponId: 'smg_vector',
-        recordedAtMs: now - 7200000,
-      },
-      {
-        playerName: 'ShakaSquad',
-        mode: 'teams',
-        score: 1900,
-        waveReached: 0,
-        kills: 19,
-        weaponId: 'rifle_vanguard',
-        recordedAtMs: now - 10800000,
-      },
-    ];
-    await this.state.storage.put('entries', seeded);
-    return seeded;
+    return stored ?? [];
   }
 
   async fetch(request: Request): Promise<Response> {

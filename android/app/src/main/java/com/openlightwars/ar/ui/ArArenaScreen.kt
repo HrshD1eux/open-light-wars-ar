@@ -217,6 +217,7 @@ fun ArArenaScreen(
             }
             is ServerEvent.GadgetTriggered -> {
                 if (lastEvent.effect.startsWith("blind") && lastEvent.affectedIds.contains(playerId) && !hideFlashes) {
+                    audio.playFlashbang()
                     flashBlind = true
                     delay(2800)
                     flashBlind = false
@@ -331,7 +332,7 @@ fun ArArenaScreen(
             return
         }
         reloading = true
-        audio.playReload()
+        audio.playReload(weapon.category)
         scope.launch {
             delay(stats.reloadMs)
             ammo = stats.magSize
@@ -353,7 +354,12 @@ fun ArArenaScreen(
         }
         lastShotAt = now
         ammo -= 1
-        audio.playShot(weapon.category, hapticsEnabled)
+        audio.playShot(
+            category = weapon.category,
+            hapticsEnabled = hapticsEnabled,
+            weaponId = weapon.id,
+            suppressed = attachmentIds.contains("muzzle_supp"),
+        )
         scope.launch {
             laserTracerActive = true
             delay(85)

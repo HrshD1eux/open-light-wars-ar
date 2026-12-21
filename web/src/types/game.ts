@@ -219,12 +219,13 @@ export interface LeaderboardEntry {
 export interface PlayerProfile {
   playerName: string;
   xp: number;
-  credits: number;
+  coins: number;
   selectedWeaponId: string;
   selectedSkinId: string;
   selectedTagCardId: string;
   selectedGadgetId: string;
   selectedAttachments: Partial<Record<AttachmentSlot, string>>;
+  unlockedWeapons: string[];
   unlockedSkins: string[];
   unlockedAttachments: string[];
   unlockedTagCards: string[];
@@ -232,7 +233,6 @@ export interface PlayerProfile {
   hideFlashes: boolean;
   hapticsEnabled: boolean;
   serverBaseUrl: string;
-  dailyClaimDate: string;
 }
 
 export type ServerMessage =

@@ -2,19 +2,14 @@ package com.openlightwars.ar.audio
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
+import android.media.SoundPool
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import kotlin.concurrent.thread
-import kotlin.math.PI
-import kotlin.math.exp
-import kotlin.math.sin
-import kotlin.random.Random
+import com.openlightwars.ar.R
 
-class BlasterAudio(private val context: Context) {
+class BlasterAudio(context: Context) {
     private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
     } else {
@@ -22,96 +17,70 @@ class BlasterAudio(private val context: Context) {
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
 
-    /**
-     * Synthesizes a multi-layered ballistic/plasma transient:
-     * low-frequency sub-bass punch + filtered noise crack + metallic bolt snap.
-     */
-    fun playShot(category: String, hapticsEnabled: Boolean) {
-        val (bassHz, crackMix, ms) = when (category) {
-            "pistol" -> Triple(150f, 0.55f, 140)
-            "smg" -> Triple(170f, 0.60f, 100)
-            "shotgun" -> Triple(85f, 0.75f, 260)
-            "heavy" -> Triple(68f, 0.80f, 310)
-            else -> Triple(125f, 0.65f, 165)
+    private val soundPool = SoundPool.Builder()
+        .setMaxStreams(8)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .build()
+
+    private val ak47Shot = soundPool.load(context, R.raw.ak47_shot, 1)
+    private val ak47Silenced = soundPool.load(context, R.raw.ak47_silenced, 1)
+    private val ak47Reload = soundPool.load(context, R.raw.ak47_reload, 1)
+    private val ak47Click = soundPool.load(context, R.raw.ak47_click, 1)
+    private val awpShot = soundPool.load(context, R.raw.awp_shot, 1)
+    private val awpReload = soundPool.load(context, R.raw.awp_reload, 1)
+    private val deagleShot = soundPool.load(context, R.raw.deagle_shot, 1)
+    private val deagleSilenced = soundPool.load(context, R.raw.deagle_silenced, 1)
+    private val deagleReload = soundPool.load(context, R.raw.deagle_reload, 1)
+    private val mp5Shot = soundPool.load(context, R.raw.mp5_shot, 1)
+    private val remingtonShot = soundPool.load(context, R.raw.remington_shot, 1)
+    private val remingtonReload = soundPool.load(context, R.raw.remington_reload, 1)
+    private val rpgShot = soundPool.load(context, R.raw.rpg_shot, 1)
+    private val explosion = soundPool.load(context, R.raw.explosion, 1)
+    private val flashbangBoom = soundPool.load(context, R.raw.flashbang_boom, 1)
+    private val smokeHiss = soundPool.load(context, R.raw.smoke_hiss, 1)
+
+    fun playShot(
+        category: String,
+        hapticsEnabled: Boolean,
+        weaponId: String = "",
+        suppressed: Boolean = false,
+    ) {
+        val (soundId, rate) = when {
+            weaponId.contains("sniper") || weaponId.contains("dmr") ->
+                awpShot to if (weaponId.contains("dmr")) 1.12f else 1.0f
+            weaponId == "heavy_havoc" -> rpgShot to 1.0f
+            suppressed || weaponId == "rifle_aurora" ->
+                (if (category == "pistol") deagleSilenced else ak47Silenced) to 1.0f
+            category == "pistol" ->
+                deagleShot to if (weaponId == "pistol_magnum") 0.88f else 1.08f
+            category == "smg" -> mp5Shot to 1.0f
+            category == "shotgun" -> remingtonShot to 1.0f
+            category == "heavy" -> ak47Shot to 0.86f
+            else -> ak47Shot to 1.0f
         }
-        playBallisticLayer(bassHz, crackMix, ms)
+        soundPool.play(soundId, 0.9f, 0.9f, 1, 0, rate)
         if (hapticsEnabled) {
             val dur = if (category == "heavy" || category == "shotgun") 40L else 18L
             vibrator?.vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
 
-    fun playHitMarker() = playSweep(1450f, 880f, 65)
-    fun playReload() = playSweep(320f, 760f, 160)
-    fun playCooldownPurge() = playSweep(1500f, 320f, 210)
-
-    private fun playBallisticLayer(bassHz: Float, crackMix: Float, durationMs: Int) {
-        thread(isDaemon = true) {
-            try {
-                val sampleRate = 22050
-                val count = (sampleRate * durationMs) / 1000
-                val samples = ShortArray(count)
-                var phase = 0.0
-                var lpNoise = 0.0f
-                for (i in 0 until count) {
-                    val t = i.toFloat() / count
-                    val freq = bassHz * (1f - 0.68f * t)
-                    phase += 2.0 * PI * freq / sampleRate
-                    val sub = sin(phase).toFloat() * exp(-4.5f * t)
-                    val white = Random.nextFloat() * 2f - 1f
-                    lpNoise = lpNoise * 0.55f + white * 0.45f
-                    val crack = lpNoise * exp(-9.0f * t) * crackMix
-                    val bolt = if (i < count / 8) (white * 0.3f) else 0f
-                    val mixed = (sub * 0.65f + crack + bolt).coerceIn(-1f, 1f)
-                    samples[i] = (mixed * 26000).toInt().toShort()
-                }
-                playPcm(samples, sampleRate, durationMs)
-            } catch (_: Exception) {
-            }
+    fun playHitMarker() = soundPool.play(ak47Click, 0.6f, 0.6f, 1, 0, 1.15f)
+    fun playElimination() = soundPool.play(explosion, 0.8f, 0.8f, 1, 0, 1.1f)
+    fun playReload(category: String = "rifle") {
+        val id = when (category) {
+            "pistol" -> deagleReload
+            "shotgun" -> remingtonReload
+            else -> ak47Reload
         }
+        soundPool.play(id, 0.85f, 0.85f, 1, 0, 1.0f)
     }
-
-    private fun playSweep(startHz: Float, endHz: Float, durationMs: Int) {
-        thread(isDaemon = true) {
-            try {
-                val sampleRate = 22050
-                val count = (sampleRate * durationMs) / 1000
-                val samples = ShortArray(count)
-                var phase = 0.0
-                for (i in 0 until count) {
-                    val t = i.toFloat() / count
-                    val freq = startHz + (endHz - startHz) * t
-                    phase += 2.0 * PI * freq / sampleRate
-                    val env = exp(-4.0 * t)
-                    samples[i] = (sin(phase) * env * 18000).toInt().toShort()
-                }
-                playPcm(samples, sampleRate, durationMs)
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    private fun playPcm(samples: ShortArray, sampleRate: Int, durationMs: Int) {
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_GAME)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(samples.size * 2)
-            .setTransferMode(AudioTrack.MODE_STATIC)
-            .build()
-        track.write(samples, 0, samples.size)
-        track.play()
-        Thread.sleep(durationMs.toLong() + 30L)
-        track.release()
-    }
+    fun playCooldownPurge() = soundPool.play(smokeHiss, 0.7f, 0.7f, 1, 0, 1.3f)
+    fun playFlashbang() = soundPool.play(flashbangBoom, 0.85f, 0.85f, 1, 0, 1.0f)
+    fun playCrateOpen() = soundPool.play(awpReload, 0.8f, 0.8f, 1, 0, 1.05f)
 }

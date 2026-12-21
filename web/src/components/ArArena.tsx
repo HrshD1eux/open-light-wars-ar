@@ -239,6 +239,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
         lastServerMessage.affected_player_ids.includes(playerId || '') &&
         !profile.hideFlashes
       ) {
+        soundEngine.playFlashbang();
         setFlashBlind(true);
         setTimeout(() => setFlashBlind(false), 2800);
       } else if (
@@ -253,7 +254,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
       }
     } else if (lastServerMessage.type === 'reload_started' && lastServerMessage.player_id === playerId) {
       setReloading(true);
-      soundEngine.playReload();
+      soundEngine.playReload(weaponSpec.category);
     } else if (lastServerMessage.type === 'player_reloaded' && lastServerMessage.player_id === playerId) {
       setReloading(false);
       setAmmo(lastServerMessage.ammo);
@@ -738,7 +739,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
       return;
     }
     setReloading(true);
-    soundEngine.playReload();
+    soundEngine.playReload(weaponSpec.category);
     const reloadDelay =
       activeCoreRef.current === 'quick_reload'
         ? effectiveStats.reloadMs * 0.55
@@ -747,7 +748,7 @@ export const ArArena: React.FC<ArArenaProps> = ({
       setAmmo(effectiveStats.magSize);
       setReloading(false);
     }, reloadDelay);
-  }, [reloading, ammo, effectiveStats.magSize, effectiveStats.reloadMs, mode, socket]);
+  }, [reloading, ammo, effectiveStats.magSize, effectiveStats.reloadMs, mode, socket, weaponSpec.category]);
 
   const handleFire = () => {
     if (speedLock) {
@@ -772,7 +773,12 @@ export const ArArena: React.FC<ArArenaProps> = ({
 
     lastShotAtRef.current = now;
     recoilRef.current = activeCoreRef.current === 'zero_recoil' ? 0.1 : Math.min(1.5, effectiveStats.recoil * 2.8);
-    soundEngine.playShot(weaponSpec.category, profile.hapticsEnabled);
+    soundEngine.playShot(
+      weaponSpec.category,
+      profile.hapticsEnabled,
+      weaponSpec.id,
+      attachmentIds.includes('muzzle_supp')
+    );
 
     if (activeCoreRef.current !== 'infinite_mag_10s') {
       const nextAmmo = ammo - 1;

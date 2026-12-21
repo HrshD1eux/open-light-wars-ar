@@ -1,9 +1,21 @@
-import type { GameSpec, PlayerProfile, SupplyDropSpec } from '../types/game';
+import type { GameSpec, PlayerProfile, SupplyDropSpec, WeaponSpec } from '../types/game';
 
-const STORAGE_KEY = 'openlightwars_profile_v1';
+const STORAGE_KEY = 'openlightwars_profile_v2';
+
+export const STARTER_WEAPONS = [
+  'pistol_spark',
+  'smg_kestrel',
+  'rifle_vanguard',
+  'shotgun_breacher',
+];
 
 export function xpToTier(xp: number): number {
   return Math.max(1, Math.floor(xp / 180) + 1);
+}
+
+export function getWeaponCoinCost(weapon: WeaponSpec): number {
+  if (STARTER_WEAPONS.includes(weapon.id) || weapon.unlockTier <= 3) return 0;
+  return weapon.unlockTier * 25;
 }
 
 export function defaultServerBaseUrl(): string {
@@ -28,13 +40,14 @@ export function loadProfile(): PlayerProfile {
         savedUrl.includes(':5173');
       return {
         playerName: parsed.playerName || 'Striker-01',
-        xp: parsed.xp ?? 200,
-        credits: parsed.credits ?? 500,
+        xp: parsed.xp ?? 0,
+        coins: parsed.coins ?? 0,
         selectedWeaponId: parsed.selectedWeaponId || 'rifle_vanguard',
         selectedSkinId: parsed.selectedSkinId || 'skin_tactical',
         selectedTagCardId: parsed.selectedTagCardId || 'card_shaka',
         selectedGadgetId: parsed.selectedGadgetId || 'cooldown_device',
         selectedAttachments: parsed.selectedAttachments || {},
+        unlockedWeapons: parsed.unlockedWeapons || [...STARTER_WEAPONS],
         unlockedSkins: parsed.unlockedSkins || ['skin_tactical'],
         unlockedAttachments: parsed.unlockedAttachments || [
           'optic_holo',
@@ -47,7 +60,6 @@ export function loadProfile(): PlayerProfile {
         hideFlashes: parsed.hideFlashes ?? false,
         hapticsEnabled: parsed.hapticsEnabled ?? true,
         serverBaseUrl: isStaleLocal ? fallbackUrl : savedUrl,
-        dailyClaimDate: parsed.dailyClaimDate || '',
       };
     }
   } catch {
@@ -55,21 +67,21 @@ export function loadProfile(): PlayerProfile {
   }
   return {
     playerName: 'Striker-01',
-    xp: 200,
-    credits: 500,
+    xp: 0,
+    coins: 0,
     selectedWeaponId: 'rifle_vanguard',
     selectedSkinId: 'skin_tactical',
     selectedTagCardId: 'card_shaka',
     selectedGadgetId: 'cooldown_device',
     selectedAttachments: {},
+    unlockedWeapons: [...STARTER_WEAPONS],
     unlockedSkins: ['skin_tactical'],
     unlockedAttachments: ['optic_holo', 'muzzle_comp', 'mag_fast', 'grip_tac'],
     unlockedTagCards: ['card_shaka', 'card_neon'],
     jerseyRgb: { r: 56, g: 189, b: 248 },
     hideFlashes: false,
     hapticsEnabled: true,
-    serverBaseUrl: defaultServerBaseUrl(),
-    dailyClaimDate: '',
+    serverBaseUrl: fallbackUrl,
   };
 }
 
@@ -78,12 +90,12 @@ export function saveProfile(profile: PlayerProfile): void {
 }
 
 export interface DropReward {
-  kind: 'skin' | 'attachment' | 'tagCard' | 'xp';
+  kind: 'skin' | 'attachment' | 'tagCard';
   id: string;
   name: string;
   rarity: string;
   color: string;
-  duplicateBonusCredits?: number;
+  duplicateBonusXp?: number;
 }
 
 const RARITY_RANK: Record<string, number> = {
@@ -105,7 +117,8 @@ export function rollSupplyDrop(
   let reward: DropReward;
   const next: PlayerProfile = {
     ...profile,
-    credits: Math.max(0, profile.credits - drop.xpCost),
+    coins: Math.max(0, profile.coins - drop.xpCost),
+    unlockedWeapons: [...profile.unlockedWeapons],
     unlockedSkins: [...profile.unlockedSkins],
     unlockedAttachments: [...profile.unlockedAttachments],
     unlockedTagCards: [...profile.unlockedTagCards],
@@ -115,40 +128,40 @@ export function rollSupplyDrop(
     const skin = eligibleSkins[Math.floor(Math.random() * eligibleSkins.length)];
     const already = next.unlockedSkins.includes(skin.id);
     if (!already) next.unlockedSkins.push(skin.id);
-    else next.credits += Math.round(drop.xpCost * 0.4);
+    else next.xp += 120;
     reward = {
       kind: 'skin',
       id: skin.id,
       name: `${skin.name} Skin`,
       rarity: skin.rarity,
       color: skin.emissiveHex,
-      duplicateBonusCredits: already ? Math.round(drop.xpCost * 0.4) : undefined,
+      duplicateBonusXp: already ? 120 : undefined,
     };
   } else if (roll < 0.80 && spec.attachments.length > 0) {
     const att = spec.attachments[Math.floor(Math.random() * spec.attachments.length)];
     const already = next.unlockedAttachments.includes(att.id);
     if (!already) next.unlockedAttachments.push(att.id);
-    else next.credits += Math.round(drop.xpCost * 0.35);
+    else next.xp += 100;
     reward = {
       kind: 'attachment',
       id: att.id,
       name: `${att.name} (${att.slot.toUpperCase()})`,
       rarity: drop.rarity,
       color: drop.color,
-      duplicateBonusCredits: already ? Math.round(drop.xpCost * 0.35) : undefined,
+      duplicateBonusXp: already ? 100 : undefined,
     };
   } else {
     const card = spec.tagCards[Math.floor(Math.random() * spec.tagCards.length)];
     const already = next.unlockedTagCards.includes(card.id);
     if (!already) next.unlockedTagCards.push(card.id);
-    else next.xp += 180;
+    else next.xp += 150;
     reward = {
       kind: 'tagCard',
       id: card.id,
       name: `${card.title} Tag Card`,
       rarity: drop.rarity,
       color: card.accent,
-      duplicateBonusCredits: already ? 180 : undefined,
+      duplicateBonusXp: already ? 150 : undefined,
     };
   }
 

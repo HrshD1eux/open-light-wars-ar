@@ -1,5 +1,7 @@
 package com.openlightwars.ar.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,23 +50,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openlightwars.ar.audio.BlasterAudio
 import com.openlightwars.ar.model.GameSpec
 import com.openlightwars.ar.model.PlayerProfile
 import com.openlightwars.ar.model.ProfileStore
 import com.openlightwars.ar.model.RgbColor
 import com.openlightwars.ar.model.SpecEngine
+import com.openlightwars.ar.model.getWeaponCoinCost
 import com.openlightwars.ar.network.LeaderboardEntry
 import com.openlightwars.ar.network.PodiumEntry
 import com.openlightwars.ar.network.RoomSnapshot
 import com.openlightwars.ar.network.ServerEvent
 import com.openlightwars.ar.network.SquadNetworkClient
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.LocalDate
+
+private val LightBg = Color(0xFFF1F5F9)
+private val LightCard = Color(0xFFFFFFFF)
+private val LightBorder = Color(0xFFCBD5E1)
+private val TextPrimary = Color(0xFF0F172A)
+private val TextMuted = Color(0xFF475569)
+private val AccentBlue = Color(0xFF0284C7)
+private val GoldCoin = Color(0xFFD97706)
 
 @Composable
 fun OpenLightWarsApp() {
@@ -72,6 +85,7 @@ fun OpenLightWarsApp() {
     val scope = rememberCoroutineScope()
     val spec: GameSpec = remember { SpecEngine.loadFromAssets(context) }
     val network = remember { SquadNetworkClient() }
+    val audio = remember { BlasterAudio(context) }
 
     var tab by remember { mutableIntStateOf(0) }
     var profile by remember { mutableStateOf(ProfileStore.load(context)) }
@@ -120,6 +134,12 @@ fun OpenLightWarsApp() {
                         room = ev.room
                         podium = ev.podium
                         arenaMode = null
+                        val me = ev.room.players.find { it.id == playerId }
+                        if (me != null && (me.kills > 0 || me.score > 0)) {
+                            val earnedCoins = ((me.score + me.kills * 40) / 8).coerceAtLeast(15)
+                            val earnedXp = (me.score / 5 + me.kills * 30).coerceAtLeast(25)
+                            updateProfile(profile.copy(xp = profile.xp + earnedXp, coins = profile.coins + earnedCoins))
+                        }
                     }
                     else -> Unit
                 }
@@ -150,10 +170,10 @@ fun OpenLightWarsApp() {
             onExit = { score, kills, wave ->
                 val wasSolo = arenaMode == "solo"
                 arenaMode = null
-                if (wasSolo && score > 0) {
-                    val gainedXp = (score / 12).coerceAtLeast(30)
-                    val gainedCr = (score / 18).coerceAtLeast(40)
-                    updateProfile(profile.copy(xp = profile.xp + gainedXp, credits = profile.credits + gainedCr))
+                if (wasSolo && (score > 0 || kills > 0)) {
+                    val gainedXp = (score / 10).coerceAtLeast(20)
+                    val gainedCoins = (score / 15).coerceAtLeast(10)
+                    updateProfile(profile.copy(xp = profile.xp + gainedXp, coins = profile.coins + gainedCoins))
                     scope.launch {
                         network.submitScore(
                             profile.serverUrl,
@@ -174,15 +194,15 @@ fun OpenLightWarsApp() {
     val navItems = listOf(
         "Play" to Icons.Default.PlayArrow,
         "Gunsmith" to Icons.Default.Build,
-        "Drops" to Icons.Default.CardGiftcard,
+        "Chests" to Icons.Default.CardGiftcard,
         "Ranks" to Icons.Default.Leaderboard,
         "Settings" to Icons.Default.Settings,
     )
 
     Scaffold(
-        containerColor = Color(0xFF050814),
+        containerColor = LightBg,
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0B1326)) {
+            NavigationBar(containerColor = LightCard) {
                 navItems.forEachIndexed { idx, (label, icon) ->
                     NavigationBarItem(
                         selected = tab == idx,
@@ -191,10 +211,10 @@ fun OpenLightWarsApp() {
                             Icon(
                                 icon,
                                 contentDescription = label,
-                                tint = if (tab == idx) Color(0xFF38BDF8) else Color(0xFF94A3B8),
+                                tint = if (tab == idx) AccentBlue else TextMuted,
                             )
                         },
-                        label = { Text(label, fontSize = 11.sp) },
+                        label = { Text(label, fontSize = 11.sp, color = if (tab == idx) AccentBlue else TextMuted) },
                     )
                 }
             }
@@ -214,16 +234,17 @@ fun OpenLightWarsApp() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("OPENLIGHTWARS AR", color = Color.White, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                    Text("OPENLIGHTWARS AR", color = TextPrimary, fontWeight = FontWeight.Black, fontSize = 18.sp)
                     Text(
-                        "Tier ${SpecEngine.xpToTier(profile.xp)} • ${profile.xp} XP • ${profile.credits} CR",
-                        color = Color(0xFFFACC15),
+                        "Tier ${SpecEngine.xpToTier(profile.xp)} • ${profile.xp} XP • ${profile.coins} COINS",
+                        color = GoldCoin,
+                        fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
                     )
                 }
                 Text(
                     wsState.uppercase(),
-                    color = if (wsState == "open") Color(0xFF34D399) else Color(0xFFFB923C),
+                    color = if (wsState == "open") Color(0xFF059669) else Color(0xFFD97706),
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
                 )
@@ -274,11 +295,13 @@ fun OpenLightWarsApp() {
                 1 -> GunsmithTab(
                     spec = spec,
                     profile = profile,
+                    audio = audio,
                     onUpdateProfile = ::updateProfile,
                 )
                 2 -> DropsTab(
                     spec = spec,
                     profile = profile,
+                    audio = audio,
                     onUpdateProfile = ::updateProfile,
                 )
                 3 -> LeaderboardTab(entries = leaderboard, onRefresh = {
@@ -313,8 +336,8 @@ private fun PlayTab(
     var evenFooting by remember { mutableStateOf(true) }
 
     CardBox {
-        Text("SOLO AR DRONE & BOSS WAVES", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-        Text("Battle 5 drone types + 11 bosses in your room offline or online.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+        Text("SOLO AR DRONE & BOSS WAVES", color = AccentBlue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Text("Battle 5 drone types + 11 bosses in your room to earn Coins & XP.", color = TextMuted, fontSize = 13.sp)
         Spacer(Modifier.height(4.dp))
         Button(onClick = onLaunchSolo, modifier = Modifier.fillMaxWidth()) {
             Text("Launch Solo AR")
@@ -323,9 +346,9 @@ private fun PlayTab(
 
     if (podium != null && room != null) {
         CardBox {
-            Text("VICTORY PODIUM — ${room.code}", color = Color(0xFFFACC15), fontWeight = FontWeight.Black)
+            Text("VICTORY PODIUM — ${room.code}", color = GoldCoin, fontWeight = FontWeight.Black)
             podium.forEach { e ->
-                Text("#${e.rank} ${e.name} — ${e.score} PTS (${e.kills}K/${e.deaths}D)", color = Color.White)
+                Text("#${e.rank} ${e.name} — ${e.score} PTS (${e.kills}K/${e.deaths}D)", color = TextPrimary)
             }
             Button(onClick = onClearPodium, modifier = Modifier.fillMaxWidth()) { Text("Done") }
         }
@@ -335,10 +358,10 @@ private fun PlayTab(
     if (room != null) {
         val me = room.players.find { it.id == playerId }
         CardBox {
-            Text("SQUAD CODE: ${room.code}", color = Color(0xFFFACC15), fontWeight = FontWeight.Black, fontSize = 20.sp)
-            Text("${room.mode.uppercase()} • Even Footing: ${room.evenFooting}", color = Color(0xFF94A3B8), fontSize = 12.sp)
+            Text("SQUAD CODE: ${room.code}", color = GoldCoin, fontWeight = FontWeight.Black, fontSize = 20.sp)
+            Text("${room.mode.uppercase()} • Even Footing: ${room.evenFooting}", color = TextMuted, fontSize = 12.sp)
             room.players.forEach { p ->
-                Text("• ${p.name}${if (p.isHost) " (HOST)" else ""} — ${p.weaponId}", color = Color.White, fontSize = 13.sp)
+                Text("• ${p.name}${if (p.isHost) " (HOST)" else ""} — ${p.weaponId}", color = TextPrimary, fontSize = 13.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (me?.isHost == true) {
@@ -351,7 +374,7 @@ private fun PlayTab(
     }
 
     CardBox {
-        Text("SQUAD MULTIPLAYER ($playerName)", color = Color.White, fontWeight = FontWeight.Bold)
+        Text("SQUAD MULTIPLAYER ($playerName)", color = TextPrimary, fontWeight = FontWeight.Bold)
         if (wsState != "open") {
             Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text("Connect to Server") }
         }
@@ -361,7 +384,7 @@ private fun PlayTab(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = evenFooting, onCheckedChange = { evenFooting = it })
-            Text("Even Footing (Base Stats)", color = Color.White, fontSize = 13.sp)
+            Text("Even Footing (Base Stats)", color = TextPrimary, fontSize = 13.sp)
         }
         Button(onClick = { onCreateRoom(hostMode, evenFooting) }, enabled = wsState == "open", modifier = Modifier.fillMaxWidth()) {
             Text("Host Squad Room")
@@ -385,13 +408,18 @@ private fun PlayTab(
 private fun GunsmithTab(
     spec: GameSpec,
     profile: PlayerProfile,
+    audio: BlasterAudio,
     onUpdateProfile: (PlayerProfile) -> Unit,
 ) {
-    val playerTier = SpecEngine.xpToTier(profile.xp)
-    val weapon = spec.weapons.find { it.id == profile.selectedWeaponId } ?: spec.weapons.first()
+    var inspectedId by remember { mutableStateOf(profile.selectedWeaponId) }
+    val weapon = spec.weapons.find { it.id == inspectedId } ?: spec.weapons.first()
     val skin = spec.skins.find { it.id == profile.selectedSkinId } ?: spec.skins.firstOrNull()
     var activeSlot by remember { mutableStateOf("optic") }
     var evenPreview by remember { mutableStateOf(false) }
+
+    val coinCost = getWeaponCoinCost(weapon)
+    val isUnlocked = profile.unlockedWeapons.contains(weapon.id) || coinCost == 0
+    val isEquipped = profile.selectedWeaponId == weapon.id
 
     val stats = SpecEngine.computeEffectiveStats(
         spec,
@@ -403,18 +431,70 @@ private fun GunsmithTab(
     CardBox {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
-                Text(weapon.name, color = Color.White, fontWeight = FontWeight.Black, fontSize = 18.sp)
-                Text("${weapon.category.uppercase()} • ${stats.damage} DMG • ${stats.rpm} RPM", color = Color(0xFF38BDF8), fontSize = 12.sp)
+                Text(weapon.name, color = TextPrimary, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                Text("${weapon.category.uppercase()} • ${stats.damage} DMG • ${stats.rpm} RPM", color = AccentBlue, fontSize = 12.sp)
             }
             FilterChip(selected = evenPreview, onClick = { evenPreview = !evenPreview }, label = { Text("Even Footing", fontSize = 11.sp) })
         }
 
-        GunPreviewCanvas(
-            weapon = weapon,
-            attachments = if (evenPreview) emptyList() else profile.selectedAttachments.values.toList(),
-            skin = skin,
-            modifier = Modifier.fillMaxWidth().height(165.dp),
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFFE2E8F0))
+                .padding(8.dp),
+        ) {
+            GunPreviewCanvas(
+                weapon = weapon,
+                attachments = if (evenPreview) emptyList() else profile.selectedAttachments.values.toList(),
+                skin = skin,
+                modifier = Modifier.fillMaxWidth().height(155.dp),
+            )
+        }
+
+        // Explicit Equip / Unlock button + Test Fire
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isUnlocked) {
+                Button(
+                    enabled = !isEquipped,
+                    onClick = {
+                        audio.playReload(weapon.category)
+                        onUpdateProfile(profile.copy(selectedWeaponId = weapon.id))
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (isEquipped) "Equipped" else "Equip Gun")
+                }
+            } else {
+                Button(
+                    enabled = profile.coins >= coinCost,
+                    onClick = {
+                        audio.playCrateOpen()
+                        onUpdateProfile(
+                            profile.copy(
+                                coins = profile.coins - coinCost,
+                                unlockedWeapons = profile.unlockedWeapons + weapon.id,
+                                selectedWeaponId = weapon.id,
+                            )
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GoldCoin),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Unlock ($coinCost Coins)", color = Color.White)
+                }
+            }
+            OutlinedButton(onClick = {
+                audio.playShot(
+                    weapon.category,
+                    profile.hapticsEnabled,
+                    weapon.id,
+                    profile.selectedAttachments.values.contains("muzzle_supp"),
+                )
+            }) {
+                Text("Test Fire")
+            }
+        }
 
         StatBar("Damage", (stats.damage * stats.burst).toFloat(), 400f)
         StatBar("Fire Rate", stats.rpm.toFloat(), 1000f)
@@ -428,29 +508,35 @@ private fun GunsmithTab(
                     selected = profile.selectedSkinId == s.id,
                     enabled = ok,
                     onClick = { onUpdateProfile(profile.copy(selectedSkinId = s.id)) },
-                    label = { Text(if (ok) s.name else "${s.name} (Drop)", fontSize = 11.sp) },
+                    label = { Text(if (ok) s.name else "${s.name} (Chest)", fontSize = 11.sp) },
                 )
             }
         }
     }
 
     CardBox {
-        Text("Arsenal (${spec.weapons.size} Weapons)", color = Color.White, fontWeight = FontWeight.Bold)
+        Text("Arsenal (${spec.weapons.size} Guns — Tap any gun to view)", color = TextPrimary, fontWeight = FontWeight.Bold)
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             spec.weapons.forEach { w ->
-                val unlocked = playerTier >= w.unlockTier || w.unlockTier <= 3
+                val cost = getWeaponCoinCost(w)
+                val unlocked = profile.unlockedWeapons.contains(w.id) || cost == 0
+                val eq = w.id == profile.selectedWeaponId
                 FilterChip(
-                    selected = w.id == profile.selectedWeaponId,
-                    enabled = unlocked,
-                    onClick = { onUpdateProfile(profile.copy(selectedWeaponId = w.id)) },
-                    label = { Text(if (unlocked) w.name else "${w.name} (T${w.unlockTier})", fontSize = 11.sp) },
+                    selected = w.id == inspectedId,
+                    onClick = { inspectedId = w.id },
+                    label = {
+                        Text(
+                            if (eq) "${w.name} ✓" else if (unlocked) w.name else "${w.name} (${cost}c)",
+                            fontSize = 11.sp,
+                        )
+                    },
                 )
             }
         }
     }
 
     CardBox {
-        Text("9-Slot Gunsmith", color = Color.White, fontWeight = FontWeight.Bold)
+        Text("9-Slot Gunsmith", color = TextPrimary, fontWeight = FontWeight.Bold)
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             spec.attachmentSlots.forEach { slot ->
                 FilterChip(
@@ -470,13 +556,13 @@ private fun GunsmithTab(
                     if (eq) nextMap.remove(activeSlot) else nextMap[activeSlot] = att.id
                     onUpdateProfile(profile.copy(selectedAttachments = nextMap))
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = if (eq) Color(0xFF0284C7) else Color(0xFF0F172A)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (eq) AccentBlue else Color(0xFFE2E8F0),
+                    contentColor = if (eq) Color.White else TextPrimary,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    "${att.name} ${if (!unlocked) "(DROP)" else if (eq) "(EQUIPPED)" else ""}",
-                    color = Color.White,
-                )
+                Text("${att.name} ${if (!unlocked) "(CHEST)" else if (eq) "(EQUIPPED)" else ""}")
             }
         }
     }
@@ -486,14 +572,14 @@ private fun GunsmithTab(
 private fun StatBar(label: String, value: Float, max: Float) {
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, color = Color(0xFF94A3B8), fontSize = 11.sp)
-            Text("${value.toInt()}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = TextMuted, fontSize = 11.sp)
+            Text("${value.toInt()}", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
         LinearProgressIndicator(
             progress = { (value / max).coerceIn(0f, 1f) },
             modifier = Modifier.fillMaxWidth().height(5.dp),
-            color = Color(0xFF38BDF8),
-            trackColor = Color(0xFF1E293B),
+            color = AccentBlue,
+            trackColor = Color(0xFFE2E8F0),
         )
     }
 }
@@ -502,84 +588,95 @@ private fun StatBar(label: String, value: Float, max: Float) {
 private fun DropsTab(
     spec: GameSpec,
     profile: PlayerProfile,
+    audio: BlasterAudio,
     onUpdateProfile: (PlayerProfile) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var opening by remember { mutableStateOf(false) }
     var resultText by remember { mutableStateOf<String?>(null) }
-    val today = remember { LocalDate.now().toString() }
-    val dailyAvailable = profile.dailyClaimDate != today
+    val scaleAnim by animateFloatAsState(
+        targetValue = if (opening) 1.15f else 1.0f,
+        animationSpec = tween(durationMillis = 450),
+        label = "chestScale",
+    )
 
     CardBox {
-        Text("Daily Supply Bonus", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
-        Button(
-            enabled = dailyAvailable,
-            onClick = {
-                onUpdateProfile(
-                    profile.copy(
-                        credits = profile.credits + 250,
-                        xp = profile.xp + 120,
-                        dailyClaimDate = today,
-                    )
+        Text("Supply Chests (${profile.coins} Coins — Earned Only by Playing)", color = GoldCoin, fontWeight = FontWeight.Bold)
+        if (opening || resultText != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .scale(scaleAnim)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFFEF3C7))
+                    .border(1.dp, GoldCoin, RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (opening) "OPENING SUPPLY CHEST..." else resultText ?: "",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold,
                 )
-                resultText = "Claimed +250 CR & +120 XP!"
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(if (dailyAvailable) "Claim Daily Bonus (+250 CR)" else "Claimed Today")
+            }
         }
-    }
-
-    CardBox {
-        Text("Supply Drops (${profile.credits} CR)", color = Color(0xFFFACC15), fontWeight = FontWeight.Bold)
-        resultText?.let { Text(it, color = Color(0xFF34D399), fontWeight = FontWeight.Bold) }
         spec.supplyDrops.forEach { drop ->
             Button(
                 onClick = {
+                    if (opening) return@Button
+                    opening = true
+                    audio.playCrateOpen()
                     val roll = Math.random()
-                    var next = profile.copy(credits = profile.credits - drop.xpCost)
-                    if (roll < 0.48 && spec.skins.isNotEmpty()) {
+                    var next = profile.copy(coins = profile.coins - drop.xpCost)
+                    val msg = if (roll < 0.48 && spec.skins.isNotEmpty()) {
                         val skin = spec.skins.random()
                         val already = next.unlockedSkins.contains(skin.id)
                         next = if (!already) next.copy(unlockedSkins = next.unlockedSkins + skin.id)
-                        else next.copy(credits = next.credits + (drop.xpCost * 0.4).toInt())
-                        resultText = if (!already) "Unlocked ${skin.name} Skin!" else "Duplicate Skin -> +${(drop.xpCost * 0.4).toInt()} CR"
+                        else next.copy(xp = next.xp + 120)
+                        if (!already) "Unlocked ${skin.name} Skin!" else "Duplicate Skin -> +120 Bonus XP"
                     } else if (roll < 0.80 && spec.attachments.isNotEmpty()) {
                         val att = spec.attachments.random()
                         val already = next.unlockedAttachments.contains(att.id)
                         next = if (!already) next.copy(unlockedAttachments = next.unlockedAttachments + att.id)
-                        else next.copy(credits = next.credits + (drop.xpCost * 0.35).toInt())
-                        resultText = if (!already) "Unlocked ${att.name}!" else "Duplicate Part -> +${(drop.xpCost * 0.35).toInt()} CR"
+                        else next.copy(xp = next.xp + 100)
+                        if (!already) "Unlocked ${att.name}!" else "Duplicate Part -> +100 Bonus XP"
                     } else {
                         val card = spec.tagCards.random()
                         val already = next.unlockedTagCards.contains(card.id)
                         next = if (!already) next.copy(unlockedTagCards = next.unlockedTagCards + card.id)
-                        else next.copy(xp = next.xp + 180)
-                        resultText = if (!already) "Unlocked ${card.title} Tag Card!" else "Duplicate Card -> +180 XP"
+                        else next.copy(xp = next.xp + 150)
+                        if (!already) "Unlocked ${card.title} Tag Card!" else "Duplicate Card -> +150 Bonus XP"
                     }
                     onUpdateProfile(next)
+                    scope.launch {
+                        delay(850)
+                        opening = false
+                        resultText = msg
+                    }
                 },
-                enabled = profile.credits >= drop.xpCost,
+                enabled = profile.coins >= drop.xpCost && !opening,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Open ${drop.name} (${drop.xpCost} CR)")
+                Text("Open ${drop.name} (${drop.xpCost} Coins)")
             }
         }
     }
 
     CardBox {
-        Text("Tactical Power-Up", color = Color.White, fontWeight = FontWeight.Bold)
+        Text("Tactical Power-Up", color = TextPrimary, fontWeight = FontWeight.Bold)
         spec.throwables.forEach { t ->
             Row(
                 modifier = Modifier.fillMaxWidth().clickable { onUpdateProfile(profile.copy(selectedGadgetId = t.id)) }.padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(t.name, color = if (profile.selectedGadgetId == t.id) Color(0xFF38BDF8) else Color.White)
-                Text(if (profile.selectedGadgetId == t.id) "EQUIPPED" else "SELECT", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                Text(t.name, color = if (profile.selectedGadgetId == t.id) AccentBlue else TextPrimary)
+                Text(if (profile.selectedGadgetId == t.id) "EQUIPPED" else "SELECT", color = TextMuted, fontSize = 12.sp)
             }
         }
     }
 
     CardBox {
-        Text("Tag Cards", color = Color.White, fontWeight = FontWeight.Bold)
+        Text("Tag Cards", color = TextPrimary, fontWeight = FontWeight.Bold)
         spec.tagCards.forEach { card ->
             val unlocked = profile.unlockedTagCards.contains(card.id)
             val active = profile.selectedTagCardId == card.id
@@ -590,8 +687,8 @@ private fun DropsTab(
                     .padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(card.title, color = if (unlocked) parseHexColor(card.accent) else Color(0xFF64748B))
-                Text(if (!unlocked) "DROP" else if (active) "ACTIVE" else "EQUIP", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                Text(card.title, color = if (unlocked) parseHexColor(card.accent) else TextMuted)
+                Text(if (!unlocked) "CHEST" else if (active) "ACTIVE" else "EQUIP", color = TextMuted, fontSize = 12.sp)
             }
         }
     }
@@ -601,14 +698,14 @@ private fun DropsTab(
 private fun LeaderboardTab(entries: List<LeaderboardEntry>, onRefresh: () -> Unit) {
     CardBox {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Global Leaderboard", color = Color.White, fontWeight = FontWeight.Bold)
+            Text("Global Leaderboard", color = TextPrimary, fontWeight = FontWeight.Bold)
             OutlinedButton(onClick = onRefresh) { Text("Refresh") }
         }
         if (entries.isEmpty()) {
-            Text("Connect to server to view rankings.", color = Color(0xFF94A3B8))
+            Text("No scores recorded yet. Play Solo or Squad matches to set the first record!", color = TextMuted)
         } else {
             entries.forEachIndexed { i, e ->
-                Text("#${i + 1} ${e.playerName} (${e.mode.uppercase()}) — ${e.score} PTS", color = Color.White, fontSize = 13.sp)
+                Text("#${i + 1} ${e.playerName} (${e.mode.uppercase()}) — ${e.score} PTS", color = TextPrimary, fontSize = 13.sp)
             }
         }
     }
@@ -629,7 +726,7 @@ private fun SettingsTab(
     )
 
     CardBox {
-        Text("Operator & Server", color = Color.White, fontWeight = FontWeight.Bold)
+        Text("Operator & Server", color = TextPrimary, fontWeight = FontWeight.Bold)
         OutlinedTextField(
             value = profile.playerName,
             onValueChange = { onUpdateProfile(profile.copy(playerName = it)) },
@@ -642,7 +739,7 @@ private fun SettingsTab(
             label = { Text("Server URL (Cloudflare Workers or LAN)") },
             modifier = Modifier.fillMaxWidth(),
         )
-        Text("Your Jersey / Shirt Color (AR PvP Verification)", color = Color(0xFF94A3B8), fontSize = 12.sp)
+        Text("Your Jersey / Shirt Color (AR PvP Verification)", color = TextMuted, fontSize = 12.sp)
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             jerseyPresets.forEach { (name, rgb) ->
                 val selected = profile.jerseyRgb == rgb
@@ -662,11 +759,11 @@ private fun SettingsTab(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Hide Flashes", color = Color.White)
+            Text("Hide Flashes", color = TextPrimary)
             Switch(checked = profile.hideFlashes, onCheckedChange = { onUpdateProfile(profile.copy(hideFlashes = it)) })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Haptic Vibration", color = Color.White)
+            Text("Haptic Vibration", color = TextPrimary)
             Switch(checked = profile.hapticsEnabled, onCheckedChange = { onUpdateProfile(profile.copy(hapticsEnabled = it)) })
         }
     }
@@ -678,8 +775,8 @@ private fun CardBox(content: @Composable () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xE00D1529))
-            .border(1.dp, Color(0x3838BDF8), RoundedCornerShape(16.dp))
+            .background(LightCard)
+            .border(1.dp, LightBorder, RoundedCornerShape(16.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

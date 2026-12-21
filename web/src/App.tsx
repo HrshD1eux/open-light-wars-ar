@@ -91,6 +91,20 @@ export const App: React.FC = () => {
           setRoom(msg.room);
           setPodium(msg.podium);
           setArenaMode(null);
+          const me = msg.room.players.find((p) => p.id === playerId);
+          if (me && (me.kills > 0 || me.score > 0)) {
+            const earnedCoins = Math.max(15, Math.round((me.score + me.kills * 40) / 8));
+            const earnedXp = Math.max(25, Math.round(me.score / 5 + me.kills * 30));
+            setProfile((prev) => {
+              const next = {
+                ...prev,
+                xp: prev.xp + earnedXp,
+                coins: prev.coins + earnedCoins,
+              };
+              saveProfile(next);
+              return next;
+            });
+          }
         }
       },
       (state) => setWsState(state)
@@ -138,13 +152,13 @@ export const App: React.FC = () => {
     waveReached: number;
   }) => {
     setArenaMode(null);
-    if (summary && summary.score > 0) {
-      const earnedCredits = Math.max(40, Math.round(summary.score / 18));
-      const earnedXp = Math.max(30, Math.round(summary.score / 12));
+    if (summary && (summary.score > 0 || summary.kills > 0)) {
+      const earnedCoins = Math.max(10, Math.round(summary.score / 15));
+      const earnedXp = Math.max(20, Math.round(summary.score / 10));
       updateProfile({
         ...profile,
         xp: profile.xp + earnedXp,
-        credits: profile.credits + earnedCredits,
+        coins: profile.coins + earnedCoins,
       });
       await submitLeaderboardScore(profile.serverBaseUrl, {
         playerName: profile.playerName,
@@ -187,7 +201,7 @@ export const App: React.FC = () => {
 
         <div className="top-status">
           <span className="tier-chip">TIER {tier} • {profile.xp} XP</span>
-          <span className="credits-chip">{profile.credits} CR</span>
+          <span className="credits-chip">{profile.coins} COINS</span>
           <button className={`status-dot ${serverOnline}`} onClick={refreshServerState}>
             <Server size={13} />
             {serverOnline === 'online'
@@ -272,7 +286,7 @@ export const App: React.FC = () => {
               <button className="chip" onClick={refreshServerState}>Refresh</button>
             </div>
             {leaderboard.length === 0 ? (
-              <p className="muted">Connect to the multiplayer server to view live global rankings.</p>
+              <p className="muted">No scores recorded yet. Play Solo or Squad matches to set the first record!</p>
             ) : (
               <div className="lb-table">
                 {leaderboard.map((entry, idx) => (
