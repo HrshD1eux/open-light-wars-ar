@@ -14,6 +14,11 @@ android/app/build/
 android/build/
 android/local.properties
 
+# Secrets / Env
+.env
+.env.*
+.dev.vars
+
 # OS / Editor
 .DS_Store
 Thumbs.db
